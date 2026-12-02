@@ -73,6 +73,10 @@ def describe_operation(operation: Operation) -> str:
         return f"Ordered {operation['column']}: {', '.join(map(str, operation['order']))}"
     if op_type == "drop_duplicates":
         return "Removed duplicate rows"
+    if op_type == "pca_scores":
+        scaled = "standardized" if operation.get("standardize", True) else "centred"
+        return (f"Added PC1–PC{operation['n_components']} from a {scaled} PCA of "
+                f"{', '.join(map(str, operation['columns']))}")
     if op_type == "set_index":
         return f"Used {operation['column']} as the row index"
     if op_type == "reset_index":
@@ -502,6 +506,30 @@ def _remove_outliers(df: pd.DataFrame, operation: Operation) -> pd.DataFrame:
     return result.copy()
 
 
+def _pca_scores(df: pd.DataFrame, operation: Operation) -> pd.DataFrame:
+    """Add the first principal-component scores as columns PC1, PC2... (missing where a row
+    has a missing value in the PCA's columns)."""
+    from edalens.utils.pca import pca
+
+    columns = list(operation["columns"])
+    _require_columns(df, columns, "PCA columns")
+    n = int(operation["n_components"])
+    names = [f"PC{i + 1}" for i in range(n)]
+    taken = [name for name in names if name in df.columns]
+    if taken:
+        raise OperationError(f"Columns {', '.join(taken)} already exist; rename or remove them first.")
+    try:
+        result = pca(df, columns, bool(operation.get("standardize", True)))
+    except ValueError as exc:
+        raise OperationError(str(exc)) from exc
+    if n > result.scores.shape[1]:
+        raise OperationError(f"Only {result.scores.shape[1]} components exist.")
+    out = df.copy()
+    for name in names:
+        out[name] = result.scores[name].reindex(df.index)
+    return out
+
+
 def _set_index(df: pd.DataFrame, operation: Operation) -> pd.DataFrame:
     column = operation["column"]
     _require_columns(df, [column], "Index column")
@@ -546,6 +574,7 @@ _HANDLERS: dict[str, Callable[[pd.DataFrame, Operation], pd.DataFrame]] = {
     "drop_duplicates": _drop_duplicates,
     "remove_outliers": _remove_outliers,
     "set_index": _set_index,
+    "pca_scores": _pca_scores,
     "reset_index": _reset_index,
 }
 
