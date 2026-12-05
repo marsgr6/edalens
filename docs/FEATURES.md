@@ -157,7 +157,7 @@ pointed out (combine them with a summarization frequency).
 |---|---|
 | Time Series Visualization | Line chart(s); facets with optional shared Y axis |
 | Decomposition & ACF/PACF | Trend/seasonal/residual (statsmodels, adjustable period) or Prophet components; ACF and PACF plots |
-| Anomaly Detection | Isolation Forest with adjustable contamination; anomalies in red |
+| Anomaly Detection | Isolation Forest with adjustable contamination, on the unsmoothed values; by default each point is judged against its local level (a centred rolling median), so the first and last values of a trending series are not flagged. With several variables: each on its own or **jointly** (dates whose combination of values is unusual), one panel per variable or one chart, and a table of the flagged dates |
 | Temporal Profiles | Box or line plot by hour, weekday, month, quarter or year |
 | Calendar Heatmap | GitHub-style daily calendar, or hourly month grid |
 | Heatmap Profiles | Month×year, hour, weekday, week-of-year heatmaps with mean/median/sum/min/max/std |
@@ -165,7 +165,7 @@ pointed out (combine them with a summarization frequency).
 | Changepoint Analysis | Prophet changepoints, selected by importance percentile (Auto) or a fixed count |
 
 In browser mode, Prophet is a numpy version of its model (`edalens/utils/prophet_lite.py`): same trend, changepoint prior and seasonality, results close to Prophet's.
-| Trend Analysis | Linear and quadratic trend lines over the observed series |
+| Trend Analysis | Linear and quadratic trends fitted against time (gaps in the dates count), with a table per variable: slope per day and per year, % change over the period, R² and the slope's p-value. With several variables: one panel per variable or one chart |
 
 ## 6. Report
 

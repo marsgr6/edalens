@@ -361,3 +361,115 @@ def test_a_dataset_without_dates_gets_a_message(monkeypatch):
     app.sidebar.radio[0].set_value("Forecasting")
     app.run()
     assert any("no date column" in i.value for i in app.info)
+
+
+def three_series() -> pd.DataFrame:
+    """Daily a (rising 0.05/day), b (falling 0.02/day), c (seasonal); a 30-day gap; a spike in a."""
+    import numpy as np
+
+    rng = np.random.default_rng(0)
+    dates = pd.date_range("2021-01-01", periods=400, freq="D")
+    t = np.arange(400)
+    frame = pd.DataFrame(
+        {
+            "a": 10 + 0.05 * t + rng.normal(0, 1, 400),
+            "b": 50 - 0.02 * t + rng.normal(0, 2, 400),
+            "c": 5 + np.sin(t / 20) + rng.normal(0, 0.3, 400),
+        },
+        index=pd.DatetimeIndex(dates, name="date"),
+    )
+    frame.iloc[50, 0] = 40
+    keep = np.ones(400, bool)
+    keep[100:130] = False
+    return frame[keep]
+
+
+def multi_app(monkeypatch, section: str, window: int = 0) -> AppTest:
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    app = AppTest.from_function(time_series_page, default_timeout=120)
+    app.session_state["df"] = three_series()
+    app.run()
+    app.sidebar.radio[0].set_value(section)
+    app.run()
+    next(c for c in app.sidebar.checkbox if c.label.startswith("🔢")).check()
+    app.run()
+    app.sidebar.multiselect(key="multi_var_select").set_value(["a", "b", "c"])
+    app.sidebar.number_input[0].set_value(window)
+    app.run()
+    assert not app.exception
+    return app
+
+
+def chart_data(app) -> list:
+    return json.loads(app.get("plotly_chart")[-1].proto.spec)["data"]
+
+
+def test_anomalies_use_unsmoothed_values_and_name_each_variable(monkeypatch):
+    app = multi_app(monkeypatch, "Anomaly Detection", window=7)
+    marks = {t["name"]: t for t in chart_data(app) if t["name"].endswith("anomalies")}
+    assert (
+        set(marks) <= {"a anomalies", "b anomalies", "c anomalies"}
+        and "a anomalies" in marks
+    )
+    # The spike survives: a rolling mean would have flattened it.
+    assert "2021-02-20" in [x[:10] for x in marks["a anomalies"]["x"]]
+    assert {
+        t["name"] for t in chart_data(app) if not t["name"].endswith("anomalies")
+    } == {"a", "b", "c"}
+
+
+def test_joint_anomalies_mark_the_same_dates_in_every_variable(monkeypatch):
+    app = multi_app(monkeypatch, "Anomaly Detection")
+    app.radio(key="ts_anomaly_mode").set_value("Jointly (all variables together)")
+    app.run()
+    assert not app.exception
+    marks = [t for t in chart_data(app) if t["name"].endswith("anomalies")]
+    assert len(marks) == 3 and len({tuple(t["x"]) for t in marks}) == 1
+    assert any("together" in c.value for c in app.caption)
+
+
+def test_panel_checkbox_switches_to_one_chart(monkeypatch):
+    app = multi_app(monkeypatch, "Trend Analysis")
+    assert len({t.get("yaxis", "y") for t in chart_data(app)}) == 3
+    app.checkbox(key="ts_trend_facets").uncheck()
+    app.run()
+    assert {t.get("yaxis", "y") for t in chart_data(app)} == {"y"}
+
+
+def test_trend_slopes_follow_time_despite_gaps(monkeypatch):
+    app = multi_app(monkeypatch, "Trend Analysis", window=7)
+    table = app.dataframe[0].value.set_index("Variable")
+    assert table.loc["a", "Slope per day"] == pytest.approx(0.05, abs=0.006)
+    assert table.loc["b", "Slope per day"] == pytest.approx(-0.02, abs=0.006)
+    assert table.loc["a", "p-value (slope)"] < 0.001
+    names = [t["name"] for t in chart_data(app)]
+    assert names.count("a linear trend") == 1 and "a (rolling 7)" in names
+
+
+def test_single_variable_trend_with_rolling_window(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    app = AppTest.from_function(time_series_page, default_timeout=60)
+    app.session_state["df"] = three_series()
+    app.run()
+    app.sidebar.radio[0].set_value("Trend Analysis")
+    app.run()
+    app.sidebar.number_input[0].set_value(7)
+    app.run()
+    assert not app.exception  # Once failed: the rolling window's NaNs reached the fit.
+    assert app.dataframe[0].value.loc[0, "n"] == 370
+
+
+def test_local_level_stops_flagging_the_ends_of_a_trend(monkeypatch):
+    def a_dates(app):
+        marks = next(t for t in chart_data(app) if t["name"] == "a anomalies")
+        return pd.to_datetime(marks["x"])
+
+    app = multi_app(monkeypatch, "Anomaly Detection")
+    first, last = three_series().index[[20, -20]]
+    on = a_dates(app)  # Judged against the local level (the default).
+    assert pd.Timestamp("2021-02-20") in on
+    app.checkbox(key="ts_anomaly_relative").uncheck()
+    app.run()
+    off = a_dates(app)
+    ends = lambda dates: ((dates < first) | (dates > last)).sum()  # noqa: E731
+    assert ends(off) > 2 * ends(on)

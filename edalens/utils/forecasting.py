@@ -306,3 +306,82 @@ def forecast_figure(
         margin=dict(b=110),
     )
     return fig
+
+
+# -- Trends and multi-variable anomalies --------------------------------------------------
+DAYS_PER_YEAR = 365.25
+
+
+def trend_fit(series: pd.Series) -> tuple[pd.DataFrame, dict]:
+    """Straight-line and quadratic trends of ``series`` against time (not row position).
+
+    Gaps in the dates count as time, so uneven sampling does not bend the trend.
+    Returns the fitted values (columns ``observed``, ``linear``, ``quadratic``) and
+    a summary: slope per day and per year, % change over the period, R² and the
+    slope's p-value.
+    """
+    import statsmodels.api as sm
+
+    y = pd.to_numeric(series, errors="coerce").dropna()
+    y = y[~y.index.duplicated(keep="last")].sort_index() if isinstance(y.index, pd.DatetimeIndex) else y
+    if len(y) < 3:
+        raise ForecastError("A trend needs at least 3 values.")
+    if isinstance(y.index, pd.DatetimeIndex):
+        days = ((y.index - y.index[0]) / pd.Timedelta(days=1)).to_numpy(float)
+    else:
+        days = np.arange(len(y), dtype=float)
+    values = y.to_numpy(float)
+    linear = sm.OLS(values, sm.add_constant(days)).fit()
+    quadratic = sm.OLS(values, np.column_stack([np.ones_like(days), days, days**2])).fit()
+    fitted = pd.DataFrame({"observed": values, "linear": linear.fittedvalues,
+                           "quadratic": quadratic.fittedvalues}, index=y.index)
+    start, end = linear.fittedvalues[0], linear.fittedvalues[-1]
+    summary = {
+        "n": len(y),
+        "Slope per day": float(linear.params[1]),
+        "Slope per year": float(linear.params[1] * DAYS_PER_YEAR),
+        # Undefined when the trend starts at (about) zero.
+        "Change over period %": float(100 * (end - start) / abs(start))
+        if abs(start) > 1e-9 * (np.abs(values).max() or 1) else np.nan,
+        "R² (linear)": float(linear.rsquared),
+        "R² (quadratic)": float(quadratic.rsquared),
+        "p-value (slope)": float(linear.pvalues[1]),
+    }
+    return fitted, summary
+
+
+def joint_anomalies(frame: pd.DataFrame, contamination: float = 0.05) -> pd.Series:
+    """Isolation Forest on several variables at once: True for rows (dates) whose
+    combination of values is unusual, even when no single value is extreme.
+
+    Columns are standardized first so no variable dominates by its units; rows with
+    a missing value are left out (False).
+    """
+    data = frame.apply(pd.to_numeric, errors="coerce").dropna()
+    flags = pd.Series(False, index=frame.index)
+    if len(data) < 10:
+        return flags
+    spread = data.std(ddof=0).replace(0, 1)
+    scaled = ((data - data.mean()) / spread).to_numpy()
+    labels = IsolationForest(contamination=contamination, random_state=42).fit_predict(scaled)
+    flags.loc[data.index] = labels == -1
+    return flags
+
+
+def value_anomalies(series: pd.Series, contamination: float = 0.05) -> pd.Series:
+    """Isolation Forest on one variable's values: True where a value is unusual."""
+    data = pd.to_numeric(series, errors="coerce").dropna()
+    flags = pd.Series(False, index=series.index)
+    if len(data) < 10:
+        return flags
+    labels = IsolationForest(contamination=contamination, random_state=42).fit_predict(data.to_frame())
+    flags.loc[data.index] = labels == -1
+    return flags
+
+
+def local_deviation(frame: pd.DataFrame, window: int) -> pd.DataFrame:
+    """Each value minus the centred rolling median of ``window`` points around it: what is
+    left once the local level (trend, slow seasons) is removed, so anomalies are points
+    unusual for their time rather than the lowest or highest values of a trending series."""
+    level = frame.rolling(window, center=True, min_periods=max(1, window // 2)).median()
+    return frame - level

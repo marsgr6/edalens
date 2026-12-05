@@ -166,6 +166,61 @@ def _use_loaded_data():
         st.toast(f"Using the Load data dataset, with {column} as dates.", icon="📅")
 
 
+ANOMALY_MODES = ("Each variable on its own", "Jointly (all variables together)")
+ANOMALY_COLOR = "#d62728"
+SERIES_COLORS = px.colors.qualitative.Plotly
+
+
+def _anomaly_figure(data, flags, variables, facets, same_y, joint):
+    """Each variable's line with its anomalies marked, in panels or one chart."""
+    rows = len(variables) if facets else 1
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True,
+                        subplot_titles=variables if facets and rows > 1 else None, vertical_spacing=0.06)
+    for i, col in enumerate(variables):
+        row = i + 1 if facets else 1
+        series = data[col].dropna()
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        fig.add_trace(go.Scatter(x=series.index, y=series, mode="lines", name=col, legendgroup=col,
+                                 line=dict(color=color)), row=row, col=1)
+        marked = series[flags[col].reindex(series.index, fill_value=False)]
+        if not marked.empty:
+            fig.add_trace(go.Scatter(x=marked.index, y=marked, mode="markers", name=f"{col} anomalies",
+                                     legendgroup=col, marker=dict(color=ANOMALY_COLOR, size=8, symbol="circle-open",
+                                                                  line=dict(width=2))), row=row, col=1)
+    if same_y:
+        fig.update_yaxes(matches="y")
+    how = "joint" if joint else "per variable"
+    title = f"Anomaly Detection - {variables[0]}" if len(variables) == 1 else f"Anomaly Detection ({how})"
+    fig.update_layout(height=280 * rows + 120 if facets else 500, title=title)
+    return fig
+
+
+def _trend_figure(smoothed, fits, facets, same_y, window, subtitle):
+    """Observed values (smoothed if a rolling window is set) with linear and quadratic trends."""
+    names = list(fits)
+    rows = len(names) if facets else 1
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True,
+                        subplot_titles=names if facets and rows > 1 else None, vertical_spacing=0.06)
+    for i, col in enumerate(names):
+        row = i + 1 if facets else 1
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        fitted = fits[col]
+        observed = smoothed[col].dropna() if window > 0 else fitted["observed"]
+        label = f"{col} (rolling {window})" if window > 0 else col
+        fig.add_trace(go.Scatter(x=observed.index, y=observed, mode="lines", name=label, legendgroup=col,
+                                 line=dict(color=color), opacity=0.7), row=row, col=1)
+        fig.add_trace(go.Scatter(x=fitted.index, y=fitted["linear"], mode="lines", name=f"{col} linear trend",
+                                 legendgroup=col, line=dict(color=color, dash="dash", width=2)), row=row, col=1)
+        fig.add_trace(go.Scatter(x=fitted.index, y=fitted["quadratic"], mode="lines", name=f"{col} quadratic trend",
+                                 legendgroup=col, line=dict(color=color, dash="dot", width=2)), row=row, col=1)
+    if same_y:
+        fig.update_yaxes(matches="y")
+    title = f"Trend Analysis for {names[0]}" if len(names) == 1 else "Trend Analysis"
+    fig.update_layout(height=280 * rows + 120 if facets else 500, title=f"{title} ({subtitle})",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+    return fig
+
+
 def time_series_analysis():
     start_charts()
     #st.subheader("📈 Time Series Analysis & Anomaly Detection")
@@ -316,14 +371,13 @@ def time_series_analysis():
 
     if resample_freq:
         agg_dict = {col: aggregation_method.lower() for col in selected_vars}
-        resampled = df_selected.resample(resample_freq).agg(agg_dict)
-        if window > 0:
-            resampled = resampled.rolling(window).mean()
-        df_summary = resampled
+        df_unsmoothed = df_selected.resample(resample_freq).agg(agg_dict)
     else:
-        df_summary = df_selected.copy()
-        if window > 0:
-            df_summary = df_summary.rolling(window).mean()
+        df_unsmoothed = df_selected.copy()
+    # The rolling window smooths what is plotted; anomalies and trends use the unsmoothed
+    # values (smoothing would flatten the very spikes anomaly detection looks for), like
+    # forecasting and changepoints.
+    df_summary = df_unsmoothed.rolling(window).mean() if window > 0 else df_unsmoothed
 
     # ====================== ANALYSIS SECTIONS ======================
 
@@ -442,34 +496,50 @@ def time_series_analysis():
 
     elif analysis_section == "Anomaly Detection":
         st.subheader("🚨 Anomaly Detection (Isolation Forest)")
-        contamination = st.slider("Contamination", 0.01, 0.5, 0.05, 0.01)
-
-        if use_multi and len(selected_vars) > 1:
-            facet_option = st.checkbox("📊 Facetted anomaly plots", value=True)
-            same_y = st.checkbox("Same Y-axis", value=True) if facet_option else False
-            rows = len(selected_vars)
-            fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, subplot_titles=selected_vars)
-            for i, col in enumerate(selected_vars, 1):
-                df_anom = df_summary[[col]].dropna().rename(columns={col: 'value'})
-                df_anom['anomaly'] = IsolationForest(contamination=contamination, random_state=42).fit_predict(df_anom[['value']])
-                df_anom['anomaly'] = df_anom['anomaly'].map({1: 0, -1: 1})
-                fig.add_trace(go.Scatter(x=df_anom.index, y=df_anom['value'], mode='lines'), row=i, col=1)
-                anom = df_anom[df_anom['anomaly'] == 1]
-                if not anom.empty:
-                    fig.add_trace(go.Scatter(x=anom.index, y=anom['value'], mode='markers', marker=dict(color='red', size=8)), row=i, col=1)
-            if same_y: fig.update_yaxes(matches='y')
-            fig.update_layout(height=300*rows, title="Anomaly Detection (Multi-Variable)")
-            plotly_chart(fig)
+        contamination = st.slider("Contamination", 0.01, 0.5, 0.05, 0.01,
+                                  help="Expected share of anomalous points.")
+        if window > 0:
+            st.caption("ℹ️ Anomalies are found on the unsmoothed values: a rolling mean would flatten the spikes.")
+        multi = use_multi and len(selected_vars) > 1
+        joint = False
+        facets, same_y = True, False
+        if multi:
+            c1, c2, c3 = st.columns(3)
+            joint = c1.radio("Detect", ANOMALY_MODES, key="ts_anomaly_mode",
+                             help="Each variable: unusual values of that variable. Jointly: dates whose "
+                                  "combination of values is unusual, even if no single value is extreme "
+                                  "(variables are standardized first).") == ANOMALY_MODES[1]
+            facets = c2.checkbox("📊 One panel per variable", value=True, key="ts_anomaly_facets")
+            same_y = c3.checkbox("Same Y-axis", value=False, key="ts_anomaly_same_y") if facets else False
+        d1, d2 = st.columns([2, 1], vertical_alignment="bottom")
+        relative = d1.checkbox("Judge each point against its local level (remove the trend)", value=True,
+                               key="ts_anomaly_relative",
+                               help="On: a point is anomalous when it is far from the median of the points around "
+                                    "it, so a rising or falling series does not get its first and last values "
+                                    "flagged. Off: only the size of the value counts.")
+        level_window = d2.number_input("Points around", 3, 365, 15, 2, key="ts_anomaly_window",
+                                       disabled=not relative,
+                                       help="Width of the centred rolling median that sets the local level.")
+        data = df_unsmoothed[selected_vars]
+        judged = forecasting.local_deviation(data, int(level_window)) if relative else data
+        if joint:
+            joint_flags = forecasting.joint_anomalies(judged, contamination)
+            flags = pd.DataFrame({col: joint_flags & data[col].notna() for col in selected_vars})
         else:
-            df_anom = df_summary[[selected_col]].dropna().rename(columns={selected_col: 'value'})
-            df_anom['anomaly'] = IsolationForest(contamination=contamination, random_state=42).fit_predict(df_anom[['value']])
-            df_anom['anomaly'] = df_anom['anomaly'].map({1: 0, -1: 1})
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(x=df_anom.index, y=df_anom['value'], mode='lines'))
-            fig.add_trace(go.Scatter(x=df_anom[df_anom['anomaly']==1].index, y=df_anom[df_anom['anomaly']==1]['value'],
-                                     mode='markers', marker=dict(color='red', size=8)))
-            fig.update_layout(title=f"Anomaly Detection - {selected_col}")
-            plotly_chart(fig)
+            flags = pd.DataFrame({col: forecasting.value_anomalies(judged[col], contamination) for col in selected_vars})
+        plotly_chart(_anomaly_figure(data, flags, selected_vars, facets, same_y, joint))
+        counts = {col: int(flags[col].sum()) for col in selected_vars}
+        if joint:
+            st.caption(f"{int(joint_flags.sum())} dates are unusual across {', '.join(selected_vars)} together.")
+        else:
+            st.caption(" · ".join(f"{col}: {n} anomalous points" for col, n in counts.items()))
+        rows = flags.any(axis=1)
+        if rows.any():
+            with st.expander(f"Show the {int(rows.sum())} flagged dates"):
+                table = data[rows].copy()
+                if not joint and multi:
+                    table["Anomalous in"] = flags[rows].apply(lambda r: ", ".join(c for c in selected_vars if r[c]), axis=1)
+                st.dataframe(table)
 
     elif analysis_section == "Temporal Profiles":
         # Unchanged (single-var)
@@ -1119,11 +1189,10 @@ def time_series_analysis():
                         changepoints,
                         f"Changepoints - {col}"
                     )
-
-
-                    st.dataframe(
-                        cp_table
-                    )
+                    if len(cp_table):
+                        st.dataframe(cp_table)
+                    else:
+                        st.info(f"No significant changepoints detected for {col}.")
 
 
 
@@ -1223,72 +1292,31 @@ def time_series_analysis():
 
     elif analysis_section == "Trend Analysis":
         st.subheader("📈 Trend Analysis")
-
-        if use_multi and len(selected_vars) > 1:
-            facet_option = st.checkbox("📊 Use facetted trend plots", value=True)
-            same_y_axis = st.checkbox("🔗 Same Y-axis scale for all facets", value=True) if facet_option else False
-
-            rows = len(selected_vars)
-            fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, subplot_titles=selected_vars, vertical_spacing=0.05)
-
-            for i, col in enumerate(selected_vars, 1):
-                y = df_summary[col].dropna()
-                x_numeric = np.arange(len(y)).reshape(-1, 1)
-                y_numeric = y.values.reshape(-1, 1)
-
-                from sklearn.linear_model import LinearRegression
-                from sklearn.preprocessing import PolynomialFeatures
-                from statsmodels.tsa.seasonal import STL
-
-                model_linear = LinearRegression().fit(x_numeric, y_numeric)
-                trend_linear = model_linear.predict(x_numeric).flatten()
-
-                poly = PolynomialFeatures(degree=2)
-                x_poly = poly.fit_transform(x_numeric)
-                model_poly = LinearRegression().fit(x_poly, y_numeric)
-                trend_poly = model_poly.predict(x_poly).flatten()
-
-                fig.add_trace(go.Scatter(x=y.index, y=y, mode='lines', name='Observed'), row=i, col=1)
-                fig.add_trace(go.Scatter(x=y.index, y=trend_linear, mode='lines', name='Linear', line=dict(dash='dash')), row=i, col=1)
-                fig.add_trace(go.Scatter(x=y.index, y=trend_poly, mode='lines', name='Polynomial', line=dict(dash='dot')), row=i, col=1)
-
-            if same_y_axis:
-                fig.update_yaxes(matches='y')
-            fig.update_layout(height=300 * rows,
-                              title_text=f"Trend Analysis – Multi Variable ({aggregation_method if resample_freq else 'Raw'})")
-            plotly_chart(fig)
-        else:
-            # Original single-var trend code
-            df_trend = df_summary[[selected_col]].copy()
-            y = df_trend[selected_col]
-            x_numeric = np.arange(len(y)).reshape(-1, 1)
-            y_numeric = y.values.reshape(-1, 1)
-
-            from sklearn.linear_model import LinearRegression
-            from sklearn.preprocessing import PolynomialFeatures
-            from statsmodels.tsa.seasonal import STL
-
-            model_linear = LinearRegression().fit(x_numeric, y_numeric)
-            trend_linear = model_linear.predict(x_numeric).flatten()
-            slope = model_linear.coef_[0][0]
-            intercept = model_linear.intercept_[0]
-
-            poly = PolynomialFeatures(degree=2)
-            x_poly = poly.fit_transform(x_numeric)
-            model_poly = LinearRegression().fit(x_poly, y_numeric)
-            trend_poly = model_poly.predict(x_poly).flatten()
-
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(x=df_trend.index, y=y, mode='lines', name=f'Observed ({aggregation_method})'))
-            fig.add_trace(go.Scatter(x=df_trend.index, y=trend_linear, mode='lines', name='Linear Trend', line=dict(dash='dash')))
-            fig.add_trace(go.Scatter(x=df_trend.index, y=trend_poly, mode='lines', name='Polynomial Trend', line=dict(dash='dot')))
-
-            fig.update_layout(
-                title=f"Trend Analysis for {selected_col} ({aggregation_method} with {time_granularity} granularity)",
-                xaxis_title="Date",
-                yaxis_title=selected_col,
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-            )
-            plotly_chart(fig)
+        multi = use_multi and len(selected_vars) > 1
+        facets, same_y = True, False
+        if multi:
+            c1, c2 = st.columns(2)
+            facets = c1.checkbox("📊 One panel per variable", value=True, key="ts_trend_facets")
+            same_y = c2.checkbox("🔗 Same Y-axis scale", value=False, key="ts_trend_same_y") if facets else False
+        fits, rows = {}, []
+        for col in selected_vars:
+            try:
+                fitted, summary = forecasting.trend_fit(df_unsmoothed[col])
+            except forecasting.ForecastError as exc:
+                st.warning(f"{col}: {exc}")
+                continue
+            fits[col] = fitted
+            rows.append({"Variable": col, **summary})
+        if not fits:
+            return
+        plotly_chart(_trend_figure(df_summary, fits, facets, same_y, window,
+                                   f"{aggregation_method if resample_freq else 'Raw'}, {time_granularity} granularity"))
+        table = pd.DataFrame(rows)
+        st.dataframe(table, hide_index=True,
+                     column_config={c: st.column_config.NumberColumn(format="%.4g") for c in table.columns[2:]})
+        st.caption("Trends are fitted against time, so gaps in the dates count. Slope: change per day and per "
+                   "year (in the variable's units). p-value below 0.05: the trend is unlikely to be chance; with "
+                   "seasonal or autocorrelated data it is optimistic. R² (quadratic) well above R² (linear) means "
+                   "the trend bends.")
 
     # (All other sections you had are fully preserved above)
