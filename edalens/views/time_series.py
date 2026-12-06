@@ -108,25 +108,47 @@ LAYOUTS = ("Tabs", "One panel per variable", "One chart")
 LAYOUT_SAVED = "_ts_layout"  # The last "Show as" choice, so every section starts from it.
 
 
-def _layout_choice(variables) -> tuple[str, bool]:
+def _control_row():
+    """Controls side by side from the left (one per line on Streamlit < 1.46)."""
+    try:
+        return st.container(horizontal=True, vertical_alignment="bottom", gap="medium")
+    except TypeError:
+        return st.container()
+
+
+def _beside_options(row):
+    """A slot as tall as a horizontal radio's options (40 px), centring its content side by
+    side, so checkboxes line up with the options rather than the bottom of the row."""
+    try:
+        return row.container(height=40, border=False, horizontal=True, vertical_alignment="center",
+                             gap="medium")
+    except TypeError:
+        return row
+
+
+def _layout_choice(variables, extra=None):
     """The same "Show as" control in every section with several variables: tabs, one panel
     per variable, or one chart; and whether panels share a Y axis. The choice carries over
-    from section to section."""
+    from section to section. ``extra(slot)`` adds a section's own checkbox after "Same
+    Y-axis"; with it, the result is ``(layout, same_y, extra's value)``."""
     if len(variables) < 2:
-        return LAYOUTS[2], False
+        result = (LAYOUTS[2], False)
+        return result + (extra(st.container()),) if extra else result
     saved, saved_y = st.session_state.get(LAYOUT_SAVED, (LAYOUTS[1], False))
     # Fixed keys (a default that changed would make Streamlit see a new widget and drop the
     # click); a section without the control drops their state, so restore it from the saved choice.
     st.session_state.setdefault("ts_show_as", saved)
     st.session_state.setdefault("ts_same_y", saved_y)
-    left, right = st.columns([3, 1], vertical_alignment="bottom")
-    layout = left.radio("Show as", LAYOUTS, horizontal=True, key="ts_show_as",
-                        help="Tabs: one full-size chart per variable. One panel per variable: stacked, sharing "
-                             "the date axis. One chart: all series together, easy to compare.")
-    same_y = right.checkbox("Same Y-axis", key="ts_same_y", disabled=layout != LAYOUTS[1],
-                            help="Panels on one scale, to compare levels; off: each panel fits its series.")
+    row = _control_row()
+    layout = row.radio("Show as", LAYOUTS, horizontal=True, key="ts_show_as",
+                       help="Tabs: one full-size chart per variable. One panel per variable: stacked, sharing "
+                            "the date axis. One chart: all series together, easy to compare.")
+    slot = _beside_options(row)
+    same_y = slot.checkbox("Same Y-axis", key="ts_same_y", disabled=layout != LAYOUTS[1],
+                           help="Panels on one scale, to compare levels; off: each panel fits its series.")
     st.session_state[LAYOUT_SAVED] = (layout, same_y)
-    return layout, same_y and layout == LAYOUTS[1]
+    result = (layout, same_y and layout == LAYOUTS[1])
+    return result + (extra(slot),) if extra else result
 
 
 def _by_layout(layout, variables, draw_each, draw_together):
@@ -219,25 +241,28 @@ ANOMALY_COLOR = "#d62728"
 SERIES_COLORS = px.colors.qualitative.Plotly
 
 
-def _series_figure(smoothed, variables, unsmoothed, window, title, facets=False, same_y=False):
-    """The plotted series (summarized, smoothed if a window is set); one variable also gets
-    a ±1 SD band of the unsmoothed values' rolling spread."""
+def _series_figure(smoothed, variables, unsmoothed, window, title, facets=False, same_y=False, bands=True,
+                   colors=None):
+    """The plotted series (summarized, smoothed if a window is set), each with a ±1 SD band of
+    its unsmoothed values' rolling spread. ``bands`` shows them all or leaves them in the legend
+    only; either way each band has its own legend entry, so a click there toggles it alone. ``colors`` keeps a variable's colour when it is drawn
+    alone (in a tab)."""
     rows = len(variables) if facets else 1
     fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.06,
                         subplot_titles=list(variables) if facets and rows > 1 else None)
     for i, col in enumerate(variables):
         row = i + 1 if facets else 1
-        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        color = (colors or SERIES_COLORS)[i % len(colors or SERIES_COLORS)]
         series = smoothed[col]
         fig.add_trace(go.Scatter(x=series.index, y=series, mode="lines", name=col, legendgroup=col,
                                  line=dict(color=color)), row=row, col=1)
-        if len(variables) == 1:
-            spread = unsmoothed[col].rolling(window if window > 0 else 7, min_periods=2).std()
-            band_x = np.concatenate([series.index, series.index[::-1]])
-            band_y = np.concatenate([(series + spread).to_numpy(), (series - spread).to_numpy()[::-1]])
-            fig.add_trace(go.Scatter(x=band_x, y=band_y, fill="toself", fillcolor="rgba(0,100,80,0.15)",
-                                     line=dict(color="rgba(0,0,0,0)"), hoverinfo="skip",
-                                     name="±1 SD (rolling)", legendgroup=col), row=row, col=1)
+        spread = unsmoothed[col].rolling(window if window > 0 else 7, min_periods=2).std()
+        band_x = np.concatenate([series.index, series.index[::-1]])
+        band_y = np.concatenate([(series + spread).to_numpy(), (series - spread).to_numpy()[::-1]])
+        fig.add_trace(go.Scatter(x=band_x, y=band_y, fill="toself", fillcolor=forecasting._fill(color, 0.2),
+                                 line=dict(color="rgba(0,0,0,0)"), hoverinfo="skip",
+                                 name=f"{col} ±1 SD", legendgroup=f"{col} SD",
+                                 visible=True if bands else "legendonly"), row=row, col=1)
     if same_y:
         fig.update_yaxes(matches="y")
     fig.update_layout(title=title, height=280 * rows + 120 if facets else 500,
@@ -457,15 +482,23 @@ def time_series_analysis():
 
     if analysis_section == "Time Series Visualization":
         st.subheader("📈 Time Series Visualization")
-        layout, same_y = _layout_choice(selected_vars)
+        def bands_box(slot):
+            return slot.checkbox("±1 SD bands", value=True, key="ts_sd_bands",
+                                 help="Show or hide every variable's band of ±1 rolling standard deviation (of "
+                                      "the unsmoothed values; window: the rolling window, or 7 points). Each band "
+                                      "also has its own legend entry, to show or hide it alone.")
+
+        layout, same_y, bands = _layout_choice(selected_vars, extra=bands_box)
         summary = f"{aggregation_method if resample_freq else 'Raw'}" + (f", rolling {window}" if window else "")
 
         def each(col):
-            plotly_chart(_series_figure(df_summary, [col], df_unsmoothed, window, f"{col} ({summary})"))
+            color = SERIES_COLORS[list(selected_vars).index(col) % len(SERIES_COLORS)]
+            plotly_chart(_series_figure(df_summary, [col], df_unsmoothed, window, f"{col} ({summary})",
+                                        bands=bands, colors=[color]))
 
         def together():
             plotly_chart(_series_figure(df_summary, selected_vars, df_unsmoothed, window, f"Time Series ({summary})",
-                                        facets=layout == LAYOUTS[1], same_y=same_y))
+                                        facets=layout == LAYOUTS[1], same_y=same_y, bands=bands))
 
         if len(selected_vars) == 1:
             each(selected_col)

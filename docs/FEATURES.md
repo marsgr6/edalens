@@ -155,7 +155,7 @@ pointed out (combine them with a summarization frequency).
 
 | Section | What you get |
 |---|---|
-| Time Series Visualization | Line chart(s); facets with optional shared Y axis |
+| Time Series Visualization | Line chart(s) in the chosen layout; each variable has a ±1 rolling SD band (of the unsmoothed values) shown by default; one checkbox shows or hides them all, and each has its own legend entry |
 | Decomposition & ACF/PACF | Trend/seasonal/residual (statsmodels, adjustable period) or Prophet components; ACF and PACF plots |
 | Anomaly Detection | Isolation Forest with adjustable contamination, on the unsmoothed values; by default each point is judged against its local level (a centred rolling median), so the first and last values of a trending series are not flagged. With several variables: each on its own or **jointly** (dates whose combination of values is unusual), one panel per variable or one chart, and a table of the flagged dates |
 | Temporal Profiles | Box or line plot by hour, weekday, month, quarter or year |

@@ -512,3 +512,45 @@ def test_local_level_stops_flagging_the_ends_of_a_trend(monkeypatch):
     off = a_dates(app)
     ends = lambda dates: ((dates < first) | (dates > last)).sum()  # noqa: E731
     assert ends(off) > 2 * ends(on)
+
+
+def bands(app) -> dict:
+    """Each band's visibility: True when shown, "legendonly" when only in the legend."""
+    return {
+        t["name"]: t.get("visible", True)
+        for t in chart_data(app)
+        if t["name"].endswith("±1 SD")
+    }
+
+
+def test_the_sd_band_shows_with_its_own_legend_entry(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    app = AppTest.from_function(time_series_page, default_timeout=60)
+    app.session_state["df"] = three_series()
+    app.run()
+    app.sidebar.radio[0].set_value("Time Series Visualization")
+    app.run()
+    assert bands(app) == {"a ±1 SD": True}  # A legend click hides it.
+    groups = {t["name"]: t["legendgroup"] for t in chart_data(app)}
+    assert groups["a ±1 SD"] != groups["a"]  # So it toggles on its own.
+
+
+@pytest.mark.parametrize("layout", ["One panel per variable", "One chart"])
+def test_every_variable_gets_its_sd_band(monkeypatch, layout):
+    app = multi_app(monkeypatch, "Time Series Visualization")
+    show_as(app).set_value(layout)
+    app.run()
+    assert not app.exception
+    assert bands(app) == {"a ±1 SD": True, "b ±1 SD": True, "c ±1 SD": True}
+
+
+def test_one_checkbox_hides_every_band_but_keeps_them_in_the_legend(monkeypatch):
+    app = multi_app(monkeypatch, "Time Series Visualization")
+    app.checkbox(key="ts_sd_bands").uncheck()
+    app.run()
+    assert not app.exception
+    assert bands(app) == {
+        "a ±1 SD": "legendonly",
+        "b ±1 SD": "legendonly",
+        "c ±1 SD": "legendonly",
+    }
