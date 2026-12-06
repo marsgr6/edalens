@@ -62,33 +62,81 @@ def _forecasting(df, variables, method, time_granularity, aggregation_method, re
     )
     contamination = col_contamination.slider("Contamination", 0.01, 0.2, 0.05, 0.01, disabled=not flag)
 
-    tabs = st.tabs(variables) if len(variables) > 1 else [st.container()]
-    for col, tab in zip(variables, tabs):
-        with tab:
-            series = df[col]
-            if time_granularity != "None":
-                series = series.resample(resample_map[time_granularity]).agg(aggregation_method.lower())
-            try:
-                series = (forecasting.prophet_series(series) if method == forecasting.PROPHET
-                          else forecasting.regular_series(series))
-                season = (None if method == forecasting.PROPHET
-                          else forecasting.season_length(series, time_granularity))
-                with st.spinner(f"Fitting {method}..."):
-                    result = forecasting.fit_forecast(series, method, horizon, season, ci_level)
-            except forecasting.ForecastError as exc:
-                st.warning(str(exc))
-                continue
-            anomalies = forecasting.residual_anomalies(result, contamination) if flag else None
-            title = f"{method} forecast for {col} ({aggregation_method if time_granularity != 'None' else 'Raw'})"
-            plotly_chart(
-                forecasting.forecast_figure(result, title, col, ci_level, anomalies)
-            )
-            if method == forecasting.PROPHET:
-                season_note = "seasonalities chosen by Prophet"
-            else:
-                season_note = f"season of {season} steps" if season else "no seasonality (fewer than two full seasons)"
-            anomaly_note = f" · {int(anomalies.sum())} anomalous points flagged" if anomalies is not None else ""
-            st.caption(f"{len(series)} observations · {season_note}{anomaly_note}")
+    layout, same_y = _layout_choice(variables)
+    results, flags, notes = {}, {}, {}
+    for col in variables:
+        series = df[col]
+        if time_granularity != "None":
+            series = series.resample(resample_map[time_granularity]).agg(aggregation_method.lower())
+        try:
+            series = (forecasting.prophet_series(series) if method == forecasting.PROPHET
+                      else forecasting.regular_series(series))
+            season = (None if method == forecasting.PROPHET
+                      else forecasting.season_length(series, time_granularity))
+            with st.spinner(f"Fitting {method} for {col}..."):
+                results[col] = forecasting.fit_forecast(series, method, horizon, season, ci_level)
+        except forecasting.ForecastError as exc:
+            st.warning(f"{col}: {exc}" if len(variables) > 1 else str(exc))
+            continue
+        flags[col] = forecasting.residual_anomalies(results[col], contamination) if flag else None
+        if method == forecasting.PROPHET:
+            season_note = "seasonalities chosen by Prophet"
+        else:
+            season_note = f"season of {season} steps" if season else "no seasonality (fewer than two full seasons)"
+        anomaly_note = f" · {int(flags[col].sum())} anomalous points flagged" if flags[col] is not None else ""
+        notes[col] = f"{len(series)} observations · {season_note}{anomaly_note}"
+    if not results:
+        return
+    summary = aggregation_method if time_granularity != "None" else "Raw"
+    def each(col):
+        plotly_chart(forecasting.forecast_figure(results[col], f"{method} forecast for {col} ({summary})", col,
+                                                 ci_level, flags[col]))
+        st.caption(notes[col])
+
+    def together():
+        plotly_chart(forecasting.forecasts_figure(results, f"{method} forecasts ({summary})", ci_level, flags,
+                                                  facets=layout == LAYOUTS[1], same_y=same_y))
+        st.caption("  \n".join(f"**{col}**: {note}" for col, note in notes.items()))
+
+    if len(results) == 1:
+        each(next(iter(results)))
+    else:
+        _by_layout(layout, list(results), each, together)
+
+
+LAYOUTS = ("Tabs", "One panel per variable", "One chart")
+LAYOUT_SAVED = "_ts_layout"  # The last "Show as" choice, so every section starts from it.
+
+
+def _layout_choice(variables) -> tuple[str, bool]:
+    """The same "Show as" control in every section with several variables: tabs, one panel
+    per variable, or one chart; and whether panels share a Y axis. The choice carries over
+    from section to section."""
+    if len(variables) < 2:
+        return LAYOUTS[2], False
+    saved, saved_y = st.session_state.get(LAYOUT_SAVED, (LAYOUTS[1], False))
+    # Fixed keys (a default that changed would make Streamlit see a new widget and drop the
+    # click); a section without the control drops their state, so restore it from the saved choice.
+    st.session_state.setdefault("ts_show_as", saved)
+    st.session_state.setdefault("ts_same_y", saved_y)
+    left, right = st.columns([3, 1], vertical_alignment="bottom")
+    layout = left.radio("Show as", LAYOUTS, horizontal=True, key="ts_show_as",
+                        help="Tabs: one full-size chart per variable. One panel per variable: stacked, sharing "
+                             "the date axis. One chart: all series together, easy to compare.")
+    same_y = right.checkbox("Same Y-axis", key="ts_same_y", disabled=layout != LAYOUTS[1],
+                            help="Panels on one scale, to compare levels; off: each panel fits its series.")
+    st.session_state[LAYOUT_SAVED] = (layout, same_y)
+    return layout, same_y and layout == LAYOUTS[1]
+
+
+def _by_layout(layout, variables, draw_each, draw_together):
+    """Tabs: ``draw_each(variable)`` in a tab per variable; otherwise ``draw_together()``."""
+    if layout == LAYOUTS[0]:
+        for variable, tab in zip(variables, st.tabs(list(variables))):
+            with tab:
+                draw_each(variable)
+    else:
+        draw_together()
 
 
 LOADED_SOURCE = "Data from the Load data page"
@@ -169,6 +217,32 @@ def _use_loaded_data():
 ANOMALY_MODES = ("Each variable on its own", "Jointly (all variables together)")
 ANOMALY_COLOR = "#d62728"
 SERIES_COLORS = px.colors.qualitative.Plotly
+
+
+def _series_figure(smoothed, variables, unsmoothed, window, title, facets=False, same_y=False):
+    """The plotted series (summarized, smoothed if a window is set); one variable also gets
+    a ±1 SD band of the unsmoothed values' rolling spread."""
+    rows = len(variables) if facets else 1
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.06,
+                        subplot_titles=list(variables) if facets and rows > 1 else None)
+    for i, col in enumerate(variables):
+        row = i + 1 if facets else 1
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        series = smoothed[col]
+        fig.add_trace(go.Scatter(x=series.index, y=series, mode="lines", name=col, legendgroup=col,
+                                 line=dict(color=color)), row=row, col=1)
+        if len(variables) == 1:
+            spread = unsmoothed[col].rolling(window if window > 0 else 7, min_periods=2).std()
+            band_x = np.concatenate([series.index, series.index[::-1]])
+            band_y = np.concatenate([(series + spread).to_numpy(), (series - spread).to_numpy()[::-1]])
+            fig.add_trace(go.Scatter(x=band_x, y=band_y, fill="toself", fillcolor="rgba(0,100,80,0.15)",
+                                     line=dict(color="rgba(0,0,0,0)"), hoverinfo="skip",
+                                     name="±1 SD (rolling)", legendgroup=col), row=row, col=1)
+    if same_y:
+        fig.update_yaxes(matches="y")
+    fig.update_layout(title=title, height=280 * rows + 120 if facets else 500,
+                      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+    return fig
 
 
 def _anomaly_figure(data, flags, variables, facets, same_y, joint):
@@ -383,116 +457,70 @@ def time_series_analysis():
 
     if analysis_section == "Time Series Visualization":
         st.subheader("📈 Time Series Visualization")
+        layout, same_y = _layout_choice(selected_vars)
+        summary = f"{aggregation_method if resample_freq else 'Raw'}" + (f", rolling {window}" if window else "")
 
-        facet_option = False
-        same_y_axis = False
-        facet_cols = 3
+        def each(col):
+            plotly_chart(_series_figure(df_summary, [col], df_unsmoothed, window, f"{col} ({summary})"))
 
-        if use_multi and len(selected_vars) > 1:
-            facet_option = st.checkbox("📊 Use facetted plots (one subplot per variable)", value=False)
-            if facet_option:
-                same_y_axis = st.checkbox("🔗 Same Y-axis scale for all facets", value=True)
-                facet_cols = st.slider("📏 Number of facet columns", 1, 3, 3)
+        def together():
+            plotly_chart(_series_figure(df_summary, selected_vars, df_unsmoothed, window, f"Time Series ({summary})",
+                                        facets=layout == LAYOUTS[1], same_y=same_y))
 
-        if not facet_option or len(selected_vars) == 1:
-            # Overlaid plot with correct bands
-            fig = go.Figure()
-
-            for col in selected_vars:
-                # Main line (smoothed/aggregated)
-                fig.add_trace(go.Scatter(
-                    x=df_summary.index, 
-                    y=df_summary[col], 
-                    mode='lines', 
-                    name=col
-                ))
-
-                if len(selected_vars) == 1:
-                    # Correct bands: use raw data variability, not smoothed
-                    raw_col = df[[col]].resample('D').agg(aggregation_method.lower() if time_granularity != "None" else 'mean')
-                    std_series = raw_col[col].rolling(window if window > 0 else 7).std().reindex(df_summary.index, method='nearest')
-
-                    fig.add_trace(go.Scatter(
-                        x=df_summary.index, 
-                        y=df_summary[col] + std_series, 
-                        mode='lines', 
-                        name='Upper Band', 
-                        line=dict(dash='dot', color='rgba(0,0,0,0.3)')
-                    ))
-                    fig.add_trace(go.Scatter(
-                        x=df_summary.index, 
-                        y=df_summary[col] - std_series, 
-                        mode='lines', 
-                        name='Lower Band', 
-                        line=dict(dash='dot', color='rgba(0,0,0,0.3)'),
-                        fill='tonexty',
-                        fillcolor='rgba(0,100,80,0.15)'
-                    ))
-
-            fig.update_layout(
-                title=f"Time Series ({aggregation_method if resample_freq else 'Raw'})",
-                xaxis_title="Date",
-                yaxis_title="Value",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-            )
+        if len(selected_vars) == 1:
+            each(selected_col)
         else:
-            # Faceted
-            df_long = df_summary.reset_index().melt(id_vars=df_summary.index.name or 'date',
-                                                    var_name='Variable', value_name='Value')
-            df_long = df_long.rename(columns={df_long.columns[0]: 'Date'})
-            fig = px.line(
-                df_long, x='Date', y='Value', color='Variable',
-                facet_col='Variable', facet_col_wrap=facet_cols,
-                title=f"Time Series – Facetted ({aggregation_method if resample_freq else 'Raw'})"
-            )
-            if same_y_axis:
-                fig.update_yaxes(matches='y')
-            else:
-                fig.update_yaxes(matches=None)
-
-        plotly_chart(fig)
+            _by_layout(layout, selected_vars, each, together)
 
     elif analysis_section == "Decomposition & ACF/PACF":
         st.subheader("📉 Seasonal Decomposition")
-        if use_multi and len(selected_vars) > 1:
-            st.info(f"🔢 Decomposition is univariate → using **{selected_col}**")
+        if len(selected_vars) > 1:
+            st.caption("Each variable is decomposed on its own (trend, seasons and residual are already panels), "
+                       "so several variables are shown in tabs.")
 
         decomposition_method = st.selectbox(
             "Select Decomposition Method", ["Statsmodels", "Prophet"], index=0
         )
+        window_dec = st.slider("Seasonal window for decomposition", 2, 60, 12) \
+            if decomposition_method == "Statsmodels" else None
 
-        if decomposition_method == "Statsmodels":
-            window_dec = st.slider("Seasonal window for decomposition", 2, 60, 12)
-            try:
-                result = seasonal_decompose(df[selected_col], model='additive', period=window_dec)
-                fig = result.plot()
-                pyplot(fig)
-            except Exception as e:
-                st.warning(f"Decomposition failed: {e}")
+        def decompose(col):
+            if decomposition_method == "Statsmodels":
+                try:
+                    result = seasonal_decompose(df[col], model='additive', period=window_dec)
+                    fig = result.plot()
+                    pyplot(fig)
+                except Exception as e:
+                    st.warning(f"Decomposition failed: {e}")
+            else:
+                _prophet_note()
+                df_prophet = df[[col]].reset_index().rename(columns={df.index.name or 'date': 'ds', col: 'y'})
+                df_prophet['y'] = df_prophet['y'].ffill()
+                try:
+                    model = Prophet(yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True)
+                    model.fit(df_prophet)
+                    forecast = model.predict(df_prophet[['ds']])
+
+                    fig = make_subplots(rows=4, cols=1, subplot_titles=("Trend", "Yearly", "Weekly", "Daily"))
+                    fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['trend'], mode='lines'), row=1, col=1)
+                    if 'yearly' in forecast: fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['yearly'], mode='lines'), row=2, col=1)
+                    if 'weekly' in forecast: fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['weekly'], mode='lines'), row=3, col=1)
+                    if 'daily' in forecast: fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['daily'], mode='lines'), row=4, col=1)
+                    fig.update_layout(height=800, title_text=f"Prophet Decomposition of {col}")
+                    plotly_chart(fig)
+                except Exception as e:
+                    st.error(f"Prophet failed: {e}")
+
+            st.subheader("🔁 ACF and PACF")
+            fig_acf, ax = plt.subplots(1, 2, figsize=(12, 4))
+            plot_acf(df[col].dropna(), ax=ax[0])
+            plot_pacf(df[col].dropna(), ax=ax[1])
+            pyplot(fig_acf)
+
+        if len(selected_vars) == 1:
+            decompose(selected_col)
         else:
-            _prophet_note()
-            df_prophet = df[[selected_col]].reset_index().rename(columns={df.index.name or 'date': 'ds', selected_col: 'y'})
-            df_prophet['y'] = df_prophet['y'].ffill()
-            try:
-                model = Prophet(yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True)
-                model.fit(df_prophet)
-                forecast = model.predict(df_prophet[['ds']])
-
-                fig = make_subplots(rows=4, cols=1, subplot_titles=("Trend", "Yearly", "Weekly", "Daily"))
-                fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['trend'], mode='lines'), row=1, col=1)
-                if 'yearly' in forecast: fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['yearly'], mode='lines'), row=2, col=1)
-                if 'weekly' in forecast: fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['weekly'], mode='lines'), row=3, col=1)
-                if 'daily' in forecast: fig.add_trace(go.Scatter(x=forecast['ds'], y=forecast['daily'], mode='lines'), row=4, col=1)
-                fig.update_layout(height=800, title_text=f"Prophet Decomposition of {selected_col}")
-                plotly_chart(fig)
-            except Exception as e:
-                st.error(f"Prophet failed: {e}")
-
-        st.subheader("🔁 ACF and PACF")
-        fig_acf, ax = plt.subplots(1, 2, figsize=(12, 4))
-        plot_acf(df[selected_col].dropna(), ax=ax[0])
-        plot_pacf(df[selected_col].dropna(), ax=ax[1])
-        pyplot(fig_acf)
+            _by_layout(LAYOUTS[0], selected_vars, decompose, None)
 
     elif analysis_section == "Anomaly Detection":
         st.subheader("🚨 Anomaly Detection (Isolation Forest)")
@@ -500,17 +528,13 @@ def time_series_analysis():
                                   help="Expected share of anomalous points.")
         if window > 0:
             st.caption("ℹ️ Anomalies are found on the unsmoothed values: a rolling mean would flatten the spikes.")
-        multi = use_multi and len(selected_vars) > 1
+        multi = len(selected_vars) > 1
         joint = False
-        facets, same_y = True, False
         if multi:
-            c1, c2, c3 = st.columns(3)
-            joint = c1.radio("Detect", ANOMALY_MODES, key="ts_anomaly_mode",
+            joint = st.radio("Detect", ANOMALY_MODES, horizontal=True, key="ts_anomaly_mode",
                              help="Each variable: unusual values of that variable. Jointly: dates whose "
                                   "combination of values is unusual, even if no single value is extreme "
                                   "(variables are standardized first).") == ANOMALY_MODES[1]
-            facets = c2.checkbox("📊 One panel per variable", value=True, key="ts_anomaly_facets")
-            same_y = c3.checkbox("Same Y-axis", value=False, key="ts_anomaly_same_y") if facets else False
         d1, d2 = st.columns([2, 1], vertical_alignment="bottom")
         relative = d1.checkbox("Judge each point against its local level (remove the trend)", value=True,
                                key="ts_anomaly_relative",
@@ -527,7 +551,11 @@ def time_series_analysis():
             flags = pd.DataFrame({col: joint_flags & data[col].notna() for col in selected_vars})
         else:
             flags = pd.DataFrame({col: forecasting.value_anomalies(judged[col], contamination) for col in selected_vars})
-        plotly_chart(_anomaly_figure(data, flags, selected_vars, facets, same_y, joint))
+        layout, same_y = _layout_choice(selected_vars)
+        _by_layout(layout, selected_vars,
+                   lambda col: plotly_chart(_anomaly_figure(data, flags, [col], True, False, joint)),
+                   lambda: plotly_chart(_anomaly_figure(data, flags, selected_vars, layout == LAYOUTS[1],
+                                                        same_y, joint)))
         counts = {col: int(flags[col].sum()) for col in selected_vars}
         if joint:
             st.caption(f"{int(joint_flags.sum())} dates are unusual across {', '.join(selected_vars)} together.")
@@ -1103,201 +1131,49 @@ def time_series_analysis():
 
 
 
-        # ========================================================
-        # MULTIPLE VARIABLES
-        # ========================================================
-
-        if use_multi and len(selected_vars) > 1:
-
-
-            st.info(
-                "Prophet is univariate → one model per variable"
-            )
-
-
-            tabs = st.tabs(selected_vars)
-
-
-
-            for idx, col in enumerate(selected_vars):
-
-
-                with tabs[idx]:
-
-
-                    df_prophet = (
-                        df[[col]]
-                        .reset_index()
-                        .rename(
-                            columns={
-                                df.index.name or "index": "ds",
-                                col: "y"
-                            }
-                        )
-                    )
-
-
-
-                    if time_granularity != "None":
-
-                        df_prophet = (
-                            df_prophet
-                            .set_index("ds")
-                            .resample(
-                                resample_map[
-                                    time_granularity
-                                ]
-                            )
-                            .agg(
-                                {
-                                    "y":
-                                    aggregation_method.lower()
-                                }
-                            )
-                            .reset_index()
-                        )
-
-
-
-                    df_prophet["y"] = (
-                        df_prophet["y"]
-                        .ffill()
-                        .bfill()
-                    )
-
-
-
-                    (
-                        model,
-                        forecast,
-                        changepoints,
-                        cp_table
-
-                    ) = run_prophet_changepoints(
-                        df_prophet,
-                        changepoint_prior,
-                        sensitivity,
-                        forced_n,
-                        use_yearly
-                    )
-
-
-
-                    plot_changepoints(
-                        df_prophet,
-                        forecast,
-                        changepoints,
-                        f"Changepoints - {col}"
-                    )
-                    if len(cp_table):
-                        st.dataframe(cp_table)
-                    else:
-                        st.info(f"No significant changepoints detected for {col}.")
-
-
-
-        # ========================================================
-        # SINGLE VARIABLE
-        # ========================================================
-
-        else:
-
-
-            df_prophet = (
-                df[[selected_col]]
-                .reset_index()
-                .rename(
-                    columns={
-                        df.index.name or "index": "ds",
-                        selected_col: "y"
-                    }
-                )
-            )
-
-
-
+        layout, same_y = _layout_choice(selected_vars)
+        results, tables = {}, {}
+        for col in selected_vars:
+            df_prophet = df[[col]].reset_index()
+            df_prophet = df_prophet.rename(columns={df_prophet.columns[0]: "ds", col: "y"})
             if time_granularity != "None":
+                df_prophet = (df_prophet.set_index("ds").resample(resample_map[time_granularity])
+                              .agg({"y": aggregation_method.lower()}).reset_index())
+            df_prophet["y"] = df_prophet["y"].ffill().bfill()
+            with st.spinner(f"Fitting Prophet for {col}..."):
+                model, forecast, changepoints, cp_table = run_prophet_changepoints(
+                    df_prophet, changepoint_prior, sensitivity, forced_n, use_yearly)
+            results[col] = (df_prophet, forecast, changepoints)
+            tables[col] = cp_table
 
-                df_prophet = (
-                    df_prophet
-                    .set_index("ds")
-                    .resample(
-                        resample_map[
-                            time_granularity
-                        ]
-                    )
-                    .agg(
-                        {
-                            "y":
-                            aggregation_method.lower()
-                        }
-                    )
-                    .reset_index()
-                )
-
-
-
-            df_prophet["y"] = (
-                df_prophet["y"]
-                .ffill()
-                .bfill()
-            )
-
-
-
-            (
-                model,
-                forecast,
-                changepoints,
-                cp_table
-
-            ) = run_prophet_changepoints(
-                df_prophet,
-                changepoint_prior,
-                sensitivity,
-                forced_n,
-                use_yearly
-            )
-
-
-
-            plot_changepoints(
-                df_prophet,
-                forecast,
-                changepoints,
-                "Changepoint Detection with Prophet"
-            )
-
-
-
-            if len(cp_table):
-
-                st.write(
-                    "### Detected Changepoints"
-                )
-
-
-                st.dataframe(
-                    cp_table
-                )
-
-
+        def each(col):
+            df_prophet, forecast, changepoints = results[col]
+            plot_changepoints(df_prophet, forecast, changepoints, f"Changepoints - {col}")
+            if len(tables[col]):
+                st.write("### Detected Changepoints")
+                st.dataframe(tables[col])
             else:
+                st.info(f"No significant changepoints detected for {col}.")
 
-                st.info(
-                    "No significant changepoints detected"
-                )
+        def together():
+            plotly_chart(forecasting.changepoints_figure(results, "Changepoints (dotted lines, in each series' color)",
+                                                         facets=layout == LAYOUTS[1], same_y=same_y))
+            found = [t.assign(Variable=col)[["Variable", *t.columns]] for col, t in tables.items() if len(t)]
+            none = [col for col, t in tables.items() if not len(t)]
+            if found:
+                st.write("### Detected Changepoints")
+                st.dataframe(pd.concat(found, ignore_index=True), hide_index=True)
+            if none:
+                st.info(f"No significant changepoints detected for {', '.join(none)}.")
 
-    
+        if len(selected_vars) == 1:
+            each(selected_col)
+        else:
+            _by_layout(layout, selected_vars, each, together)
 
     elif analysis_section == "Trend Analysis":
         st.subheader("📈 Trend Analysis")
-        multi = use_multi and len(selected_vars) > 1
-        facets, same_y = True, False
-        if multi:
-            c1, c2 = st.columns(2)
-            facets = c1.checkbox("📊 One panel per variable", value=True, key="ts_trend_facets")
-            same_y = c2.checkbox("🔗 Same Y-axis scale", value=False, key="ts_trend_same_y") if facets else False
+        layout, same_y = _layout_choice(selected_vars)
         fits, rows = {}, []
         for col in selected_vars:
             try:
@@ -1309,8 +1185,11 @@ def time_series_analysis():
             rows.append({"Variable": col, **summary})
         if not fits:
             return
-        plotly_chart(_trend_figure(df_summary, fits, facets, same_y, window,
-                                   f"{aggregation_method if resample_freq else 'Raw'}, {time_granularity} granularity"))
+        subtitle = f"{aggregation_method if resample_freq else 'Raw'}, {time_granularity} granularity"
+        _by_layout(layout, list(fits),
+                   lambda col: plotly_chart(_trend_figure(df_summary, {col: fits[col]}, True, False, window, subtitle)),
+                   lambda: plotly_chart(_trend_figure(df_summary, fits, layout == LAYOUTS[1], same_y, window,
+                                                      subtitle)))
         table = pd.DataFrame(rows)
         st.dataframe(table, hide_index=True,
                      column_config={c: st.column_config.NumberColumn(format="%.4g") for c in table.columns[2:]})

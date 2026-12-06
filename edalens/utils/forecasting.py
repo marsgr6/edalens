@@ -385,3 +385,86 @@ def local_deviation(frame: pd.DataFrame, window: int) -> pd.DataFrame:
     unusual for their time rather than the lowest or highest values of a trending series."""
     level = frame.rolling(window, center=True, min_periods=max(1, window // 2)).median()
     return frame - level
+
+
+# -- Several series in one figure ----------------------------------------------------------
+SERIES_COLORS = ("#636efa", "#ef553b", "#00cc96", "#ab63fa", "#ffa15a", "#19d3f3", "#ff6692", "#b6e880")
+
+
+def _fill(color: str, alpha: float = 0.15) -> str:
+    color = color.lstrip("#")
+    r, g, b = (int(color[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def _series_grid(names, facets: bool):
+    from plotly.subplots import make_subplots
+
+    rows = len(names) if facets else 1
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.06,
+                        subplot_titles=list(names) if facets and rows > 1 else None)
+    return fig, rows
+
+
+def forecasts_figure(
+    results: dict,
+    title: str,
+    ci_level: float = 95,
+    anomalies: Optional[dict] = None,
+    facets: bool = True,
+    same_y: bool = False,
+) -> go.Figure:
+    """Several forecasts (``{name: fit_forecast result}``) in one figure: one panel per
+    series (``facets``) or all in one chart, one color per series."""
+    fig, rows = _series_grid(results, facets)
+    for i, (name, result) in enumerate(results.items()):
+        row = i + 1 if facets else 1
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        history = result[result["observed"].notna()]
+        future = result[result["forecast"].notna()]
+        group = dict(legendgroup=name)
+        fig.add_trace(go.Scatter(x=history.index, y=history["observed"], mode="lines", name=name,
+                                 line=dict(color=color), **group), row=row, col=1)
+        fig.add_trace(go.Scatter(x=history.index, y=history["fitted"], mode="lines", name=f"{name} fitted",
+                                 line=dict(color=color, dash="dot", width=1), opacity=0.7, **group), row=row, col=1)
+        fig.add_trace(go.Scatter(
+            x=np.concatenate([future.index, future.index[::-1]]),
+            y=np.concatenate([future["upper"], future["lower"][::-1]]),
+            fill="toself", fillcolor=_fill(color), line=dict(color="rgba(0,0,0,0)"), hoverinfo="skip",
+            name=f"{name} {ci_level:g}% interval", **group), row=row, col=1)
+        fig.add_trace(go.Scatter(x=future.index, y=future["forecast"], mode="lines", name=f"{name} forecast",
+                                 line=dict(color=color, width=3), **group), row=row, col=1)
+        flags = (anomalies or {}).get(name)
+        if flags is not None and flags.any():
+            points = history.loc[flags[flags].index]
+            fig.add_trace(go.Scatter(x=points.index, y=points["observed"], mode="markers", name=f"{name} anomalies",
+                                     marker=dict(color=ANOMALY_COLOR, size=8, symbol="circle-open", line=dict(width=2)),
+                                     **group), row=row, col=1)
+    if same_y:
+        fig.update_yaxes(matches="y")
+    fig.update_layout(title=title, height=300 * rows + 140 if facets else 520,
+                      legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="left", x=0), margin=dict(b=120))
+    return fig
+
+
+def changepoints_figure(
+    results: dict, title: str, facets: bool = True, same_y: bool = False
+) -> go.Figure:
+    """Several changepoint analyses (``{name: (data with ds/y, prediction with ds/trend,
+    changepoint dates)}``) in one figure: each series with its trend and its
+    changepoints as vertical lines in its color."""
+    fig, rows = _series_grid(results, facets)
+    for i, (name, (data, prediction, changepoints)) in enumerate(results.items()):
+        row = i + 1 if facets else 1
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        fig.add_trace(go.Scatter(x=data["ds"], y=data["y"], mode="lines", name=name, legendgroup=name,
+                                 line=dict(color=color), opacity=0.6), row=row, col=1)
+        fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction["trend"], mode="lines", name=f"{name} trend",
+                                 legendgroup=name, line=dict(color=color, dash="dash", width=2.5)), row=row, col=1)
+        for cp in changepoints:
+            fig.add_vline(x=pd.Timestamp(cp), line=dict(color=color, dash="dot", width=1.5), row=row, col=1)
+    if same_y:
+        fig.update_yaxes(matches="y")
+    fig.update_layout(title=title, height=300 * rows + 140 if facets else 560,
+                      legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="left", x=0), margin=dict(b=120))
+    return fig

@@ -149,7 +149,7 @@ parse more of them); data is sorted and indexed by date, and repeated dates are
 pointed out (combine them with a summarization frequency).
 
 **Sidebar options used by all sections**
-- Variable to analyse, or *Use multiple variables* for multi-series views.
+- Variable to analyse, or *Use multiple variables* for multi-series views. With several variables, every section that draws them (Visualization, Anomaly Detection, Forecasting, Changepoint Analysis, Trend Analysis) has the same **Show as** choice: tabs (one full chart per variable), one panel per variable (with an optional shared Y axis) or one chart; each variable keeps its color, the choice carries over from section to section, and Decomposition shows each variable in its own tab.
 - Summarization frequency: None, Hourly, Daily, Weekly, Monthly, Quarterly, Yearly — with Mean or Sum.
 - Rolling window (0 = no smoothing).
 

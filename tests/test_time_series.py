@@ -169,7 +169,11 @@ def test_changepoints_run_for_several_variables(monkeypatch):
     app.sidebar.multiselect[0].set_value(["a", "b"])
     app.run()
     assert not app.exception, app.exception
-    assert len(app.get("plotly_chart")) >= 2  # A changepoint chart per variable.
+    # One panel per variable by default; in tabs, a changepoint chart per variable.
+    assert len({t.get("yaxis", "y") for t in chart_data(app)}) == 2
+    show_as(app).set_value("Tabs")
+    app.run()
+    assert not app.exception and len(app.get("plotly_chart")) >= 2
 
 
 SECTIONS = [
@@ -428,12 +432,47 @@ def test_joint_anomalies_mark_the_same_dates_in_every_variable(monkeypatch):
     assert any("together" in c.value for c in app.caption)
 
 
-def test_panel_checkbox_switches_to_one_chart(monkeypatch):
-    app = multi_app(monkeypatch, "Trend Analysis")
+def show_as(app):
+    return next(r for r in app.radio if r.label == "Show as")
+
+
+SECTIONS_WITH_LAYOUT = [
+    "Time Series Visualization",
+    "Anomaly Detection",
+    "Forecasting",
+    "Changepoint Analysis",
+    "Trend Analysis",
+]
+
+
+@pytest.mark.parametrize("section", SECTIONS_WITH_LAYOUT)
+def test_every_section_offers_tabs_panels_and_one_chart(monkeypatch, section):
+    app = multi_app(monkeypatch, section)
+    assert show_as(app).options == ["Tabs", "One panel per variable", "One chart"]
+    assert (
+        show_as(app).value == "One panel per variable"
+    )  # The same default everywhere.
     assert len({t.get("yaxis", "y") for t in chart_data(app)}) == 3
-    app.checkbox(key="ts_trend_facets").uncheck()
+    show_as(app).set_value("One chart")
     app.run()
-    assert {t.get("yaxis", "y") for t in chart_data(app)} == {"y"}
+    assert not app.exception and {t.get("yaxis", "y") for t in chart_data(app)} == {"y"}
+    show_as(app).set_value("Tabs")
+    app.run()
+    assert not app.exception and [t.label for t in app.tabs][-3:] == ["a", "b", "c"]
+
+
+def test_the_layout_choice_carries_over_between_sections(monkeypatch):
+    app = multi_app(monkeypatch, "Trend Analysis")
+    show_as(app).set_value("One chart")
+    app.run()
+    app.sidebar.radio[0].set_value("Anomaly Detection")
+    app.run()
+    assert show_as(app).value == "One chart"
+
+
+def test_decomposition_shows_every_variable_in_tabs(monkeypatch):
+    app = multi_app(monkeypatch, "Decomposition & ACF/PACF")
+    assert [t.label for t in app.tabs] == ["a", "b", "c"]
 
 
 def test_trend_slopes_follow_time_despite_gaps(monkeypatch):
