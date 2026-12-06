@@ -1,0 +1,1104 @@
+"""Time series analysis as plain functions: no server, no Streamlit.
+
+>>> import edalens as eda
+>>> s = eda.ts.prepare(df, date="Month", variables=["sales", "visits"], freq="monthly")
+>>> eda.ts.plot(s, layout="panels")              # a Result: shows itself in a notebook
+>>> r = eda.ts.anomalies(s, contamination=0.05)
+>>> r.table("flagged")
+
+Every tool takes a :class:`TimeSeries` (from :func:`prepare`) or a DataFrame, in
+which case ``prepare``'s options (``date``, ``variables``, ``freq``, ``agg``,
+``smooth``, ``dayfirst``) can be passed to the tool directly:
+
+>>> eda.ts.trend(df, date="Month", variables="sales")
+
+``layout`` arranges several variables: ``"separate"`` (a figure each),
+``"panels"`` (stacked panels sharing the dates) or ``"overlay"`` (one chart);
+``same_y`` puts panels on one scale.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Optional, Sequence, Union
+
+import numpy as np
+import pandas as pd
+
+from edalens.result import EDALensError, Note, Result
+from edalens.utils import forecasting
+from edalens.utils import ts_figures as figs
+from edalens.utils.data_processing import date_columns, guess_dayfirst, parse_dates
+from edalens.utils.prophet_lite import LABEL as PROPHET_LITE_LABEL
+from edalens.utils.prophet_lite import prophet_class
+
+__all__ = [
+    "TimeSeries",
+    "index_by_date",
+    "prepare",
+    "plot",
+    "decompose",
+    "anomalies",
+    "profiles",
+    "calendar",
+    "heatmap_profiles",
+    "forecast",
+    "changepoints",
+    "trend",
+]
+
+
+def _frequency_aliases() -> dict:
+    """Resample aliases for this pandas: 2.2 renamed H/M/Q/Y to h/ME/QE/YE and pandas 3 rejects the old ones."""
+    try:
+        pd.tseries.frequencies.to_offset("ME")
+    except ValueError:
+        return {"Hourly": "H", "Monthly": "M", "Quarterly": "Q", "Yearly": "Y"}
+    return {"Hourly": "h", "Monthly": "ME", "Quarterly": "QE", "Yearly": "YE"}
+
+
+FREQ = _frequency_aliases()
+FREQUENCIES = ("hourly", "daily", "weekly", "monthly", "quarterly", "yearly")
+RULES = {
+    "hourly": FREQ["Hourly"],
+    "daily": "D",
+    "weekly": "W",
+    "monthly": FREQ["Monthly"],
+    "quarterly": FREQ["Quarterly"],
+    "yearly": FREQ["Yearly"],
+}
+AGGREGATIONS = ("mean", "sum")
+LAYOUTS = ("separate", "panels", "overlay")
+LAYOUT_LABELS = {
+    "separate": "Tabs",
+    "panels": "One panel per variable",
+    "overlay": "One chart",
+}
+# Forecast horizon (unit, min, max, default) per summarization frequency.
+HORIZONS = {
+    None: ("steps", 1, 365, 30),
+    "hourly": ("hours", 24, 8760, 720),
+    "daily": ("days", 7, 365, 30),
+    "weekly": ("weeks", 1, 52, 4),
+    "monthly": ("months", 1, 36, 12),
+    "quarterly": ("quarters", 1, 12, 4),
+    "yearly": ("years", 1, 10, 3),
+}
+NO_DATES = "The data has no column whose values read as dates, so it cannot be used as a time series."
+PROPHET_LITE_NOTE = (
+    f"{PROPHET_LITE_LABEL}: Prophet's trend, changepoint and seasonality model fitted with numpy, "
+    "since Prophet itself cannot run in the browser. Results are close to Prophet's, not "
+    "identical; `edalens.walk(df)` runs the real one."
+)
+
+
+# -- The prepared series ---------------------------------------------------------------------
+@dataclass(frozen=True, eq=False)
+class TimeSeries:
+    """Data indexed by date, with the variables to analyse summarized and smoothed.
+
+    ``raw``: every column, indexed by date and sorted. ``data``: the variables,
+    resampled to ``freq`` with ``agg`` (as they are when ``freq`` is None).
+    ``smoothed``: ``data`` with a rolling mean of ``smooth`` points (``data`` when 0).
+    Tools that look for spikes or fit models use ``data``; plots draw ``smoothed``.
+    """
+
+    raw: pd.DataFrame
+    data: pd.DataFrame
+    smoothed: pd.DataFrame
+    variables: tuple
+    freq: Optional[str] = None
+    agg: str = "raw"
+    smooth: int = 0
+    notes: tuple = field(default_factory=tuple)
+
+    @property
+    def agg_label(self) -> str:
+        """ "Mean", "Sum" or "Raw" (no summarization)."""
+        return self.agg.capitalize()
+
+    @property
+    def freq_label(self) -> str:
+        """ "None", "Daily", "Monthly"..."""
+        return self.freq.capitalize() if self.freq else "None"
+
+    def select(self, *variables: str) -> "TimeSeries":
+        """The same series with other variables."""
+        return _derive(
+            self.raw,
+            self.notes,
+            list(variables),
+            self.freq,
+            self.agg if self.freq else "mean",
+            self.smooth,
+        )
+
+    def with_options(self, **changes) -> "TimeSeries":
+        """The same dates and variables with other ``freq``, ``agg`` or ``smooth`` (no re-parsing)."""
+        unknown = set(changes) - {"freq", "agg", "smooth", "variables"}
+        if unknown:
+            raise TypeError(f"Unknown option(s): {', '.join(sorted(unknown))}.")
+        options = dict(
+            variables=list(self.variables),
+            freq=self.freq,
+            agg=self.agg if self.freq else "mean",
+            smooth=self.smooth,
+        )
+        options.update(changes)
+        return _derive(
+            self.raw,
+            self.notes,
+            options["variables"],
+            options["freq"],
+            options["agg"],
+            options["smooth"],
+        )
+
+    def __repr__(self) -> str:
+        span = (
+            f"{self.raw.index.min():%Y-%m-%d} to {self.raw.index.max():%Y-%m-%d}"
+            if len(self.raw)
+            else "empty"
+        )
+        return (
+            f"<TimeSeries {', '.join(self.variables)}: {len(self.data)} points, {span}, "
+            f"freq={self.freq}, agg={self.agg}, smooth={self.smooth}>"
+        )
+
+
+def index_by_date(
+    data: Union[pd.DataFrame, pd.Series],
+    date: Optional[str] = None,
+    dayfirst: Optional[bool] = None,
+) -> tuple:
+    """``(frame indexed by date and sorted, notes)``.
+
+    ``date``: the date column; None uses a DatetimeIndex, else the first column
+    whose values read as dates. ``dayfirst``: None guesses the order from the data.
+    Rows whose date does not parse are dropped (with a note).
+    """
+    if isinstance(data, pd.Series):
+        data = data.to_frame(data.name if data.name is not None else "value")
+    if not isinstance(data, pd.DataFrame):
+        raise EDALensError(
+            f"Expected a DataFrame or Series, not {type(data).__name__}."
+        )
+    notes = []
+    if date is None and isinstance(data.index, pd.DatetimeIndex):
+        frame = data[data.index.notna()].sort_index()
+    else:
+        if date is None:
+            candidates = date_columns(data)
+            if not candidates:
+                raise EDALensError(NO_DATES)
+            date = candidates[0]
+        elif date not in data.columns:
+            raise EDALensError(
+                f"No column {date!r}; the date columns are: {', '.join(map(str, date_columns(data))) or 'none'}."
+            )
+        frame = data.copy()
+        raw_dates = frame[date]
+        if dayfirst is None:
+            dayfirst = (
+                True
+                if pd.api.types.is_datetime64_any_dtype(raw_dates)
+                else guess_dayfirst(raw_dates)
+            )
+        frame[date] = parse_dates(raw_dates, dayfirst)
+        invalid = int(frame[date].isna().sum())
+        if invalid:
+            notes.append(
+                Note(
+                    "warning",
+                    f"{invalid} rows could not be parsed as dates and will be removed.",
+                    "invalid_dates",
+                )
+            )
+            if parse_dates(raw_dates, not dayfirst).isna().sum() < invalid:
+                order = "day first" if not dayfirst else "month first"
+                notes.append(
+                    Note(
+                        "info",
+                        f"More dates parse with dayfirst={not dayfirst} ({order}); the dates "
+                        "may be in that order.",
+                        "other_order",
+                    )
+                )
+        frame = frame.dropna(subset=[date])
+        if frame.empty:
+            raise EDALensError("No valid dates remain after parsing.")
+        frame = frame.sort_values(by=date).set_index(date)
+    repeated = int(frame.index.duplicated().sum())
+    if repeated:
+        notes.append(
+            Note(
+                "info",
+                f"{repeated} rows share a date with another row (several series or records per "
+                "date). Choose a summarization frequency to combine them, or keep one series.",
+                "duplicate_dates",
+            )
+        )
+    return frame, notes
+
+
+def numeric_columns(frame: pd.DataFrame) -> list:
+    return [
+        c
+        for c in frame.columns
+        if pd.api.types.is_numeric_dtype(frame[c])
+        and not pd.api.types.is_bool_dtype(frame[c])
+    ]
+
+
+def _check_freq(freq: Optional[str]) -> Optional[str]:
+    if freq is None:
+        return None
+    key = str(freq).strip().lower()
+    if key in ("", "none", "raw"):
+        return None
+    if key not in FREQUENCIES:
+        raise EDALensError(
+            f"Unknown freq {freq!r}; choose one of: {', '.join(FREQUENCIES)} (or None)."
+        )
+    return key
+
+
+def _choice(name: str, value, choices: Sequence) -> str:
+    key = str(value).strip().lower() if isinstance(value, str) else value
+    if key not in choices:
+        raise EDALensError(
+            f"Unknown {name} {value!r}; choose one of: {', '.join(map(str, choices))}."
+        )
+    return key
+
+
+def _derive(raw: pd.DataFrame, notes, variables, freq, agg, smooth) -> TimeSeries:
+    numeric = numeric_columns(raw)
+    if variables is None:
+        if not numeric:
+            raise EDALensError("The data has no numeric column to analyse.")
+        variables = [numeric[0]]
+    elif isinstance(variables, str):
+        variables = [variables]
+    variables = list(dict.fromkeys(variables))
+    if not variables:
+        raise EDALensError("Choose at least one variable.")
+    missing = [v for v in variables if v not in raw.columns]
+    if missing:
+        raise EDALensError(
+            f"No column {', '.join(map(repr, missing))}; the numeric columns are: "
+            f"{', '.join(map(str, numeric)) or 'none'}."
+        )
+    not_numeric = [v for v in variables if v not in numeric]
+    if not_numeric:
+        raise EDALensError(
+            f"{', '.join(map(repr, not_numeric))} {'is' if len(not_numeric) == 1 else 'are'} not "
+            f"numeric; the numeric columns are: {', '.join(map(str, numeric)) or 'none'}."
+        )
+    freq = _check_freq(freq)
+    agg = _choice("agg", agg, AGGREGATIONS)
+    smooth = int(smooth or 0)
+    if smooth < 0:
+        raise EDALensError("smooth (the rolling window) must be 0 or more.")
+    selected = raw[variables].copy()
+    data = (
+        selected.resample(RULES[freq]).agg({c: agg for c in variables})
+        if freq
+        else selected
+    )
+    smoothed = data.rolling(smooth).mean() if smooth > 0 else data
+    return TimeSeries(
+        raw=raw,
+        data=data,
+        smoothed=smoothed,
+        variables=tuple(variables),
+        freq=freq,
+        agg=agg if freq else "raw",
+        smooth=smooth,
+        notes=tuple(notes),
+    )
+
+
+def prepare(
+    data: Union[pd.DataFrame, pd.Series],
+    date: Optional[str] = None,
+    variables: Union[Sequence[str], str, None] = None,
+    *,
+    freq: Optional[str] = None,
+    agg: str = "mean",
+    smooth: int = 0,
+    dayfirst: Optional[bool] = None,
+) -> TimeSeries:
+    """Index ``data`` by date and summarize the variables to analyse.
+
+    ``date``: the date column (None: a DatetimeIndex, else the first date column).
+    ``variables``: numeric columns (None: the first one). ``freq``: "hourly",
+    "daily", "weekly", "monthly", "quarterly", "yearly" or None (as recorded).
+    ``agg``: "mean" or "sum" per period. ``smooth``: a rolling-mean window (0: none).
+    """
+    raw, notes = index_by_date(data, date, dayfirst)
+    return _derive(raw, notes, variables, freq, agg, smooth)
+
+
+PREPARE_OPTIONS = ("date", "variables", "freq", "agg", "smooth", "dayfirst")
+
+
+def _series(series, prepare_kwargs: dict) -> TimeSeries:
+    unknown = set(prepare_kwargs) - set(PREPARE_OPTIONS)
+    if unknown:
+        raise TypeError(f"Unknown option(s): {', '.join(sorted(unknown))}.")
+    if isinstance(series, TimeSeries):
+        if {"date", "dayfirst"} & set(prepare_kwargs):
+            raise EDALensError(
+                "date and dayfirst apply to a DataFrame; this TimeSeries is already indexed by date."
+            )
+        return series.with_options(**prepare_kwargs) if prepare_kwargs else series
+    return prepare(series, **prepare_kwargs)
+
+
+def _variable(s: TimeSeries, variable: Optional[str]) -> str:
+    if variable is None:
+        return s.variables[0]
+    if variable not in s.raw.columns or variable not in numeric_columns(s.raw):
+        raise EDALensError(
+            f"No numeric column {variable!r}; choose one of: {', '.join(map(str, numeric_columns(s.raw)))}."
+        )
+    return variable
+
+
+def _layout(layout: str, same_y: bool) -> tuple:
+    layout = _choice("layout", layout, LAYOUTS)
+    return layout, bool(same_y) and layout == "panels"
+
+
+def _arrange(
+    names: Sequence[str],
+    layout: str,
+    same_y: bool,
+    each: Callable,
+    together: Callable,
+    single: str = "each",
+) -> dict:
+    """Figures by layout: one per variable (``each(name)``) or one for all
+    (``together(facets, same_y)``). A single variable is drawn by ``single``."""
+    names = list(names)
+    if len(names) == 1:
+        return {
+            names[0]: each(names[0]) if single == "each" else together(False, False)
+        }
+    if layout == "separate":
+        return {name: each(name) for name in names}
+    return {"chart": together(layout == "panels", same_y)}
+
+
+def _base(tool: str, title: str, s: TimeSeries, **params) -> Result:
+    common = dict(variables=list(s.variables), freq=s.freq, agg=s.agg, smooth=s.smooth)
+    return Result(
+        tool=f"ts.{tool}", title=title, params={**common, **params}, notes=list(s.notes)
+    )
+
+
+def _prophet(result: Result):
+    Prophet, lite = prophet_class()
+    if lite:
+        result.note("note", PROPHET_LITE_NOTE, "prophet_lite")
+    return Prophet
+
+
+# -- Tools -----------------------------------------------------------------------------------
+def plot(
+    series,
+    *,
+    layout: str = "panels",
+    same_y: bool = False,
+    bands: bool = True,
+    **prepare_kwargs,
+) -> Result:
+    """The series (smoothed when ``smooth`` is set) with a ±1 SD band of their rolling spread.
+
+    ``bands=False`` leaves the bands in the legend only (a click shows them).
+    """
+    s = _series(series, prepare_kwargs)
+    layout, same_y = _layout(layout, same_y)
+    summary = s.agg_label + (f", rolling {s.smooth}" if s.smooth else "")
+    result = _base(
+        "plot",
+        "Time Series Visualization",
+        s,
+        layout=layout,
+        same_y=same_y,
+        bands=bands,
+    )
+    variables = list(s.variables)
+
+    def each(col):
+        color = figs.SERIES_COLORS[variables.index(col) % len(figs.SERIES_COLORS)]
+        return figs.series_figure(
+            s.smoothed,
+            [col],
+            s.data,
+            s.smooth,
+            f"{col} ({summary})",
+            bands=bands,
+            colors=[color],
+        )
+
+    def together(facets, same):
+        return figs.series_figure(
+            s.smoothed,
+            variables,
+            s.data,
+            s.smooth,
+            f"Time Series ({summary})",
+            facets=facets,
+            same_y=same,
+            bands=bands,
+        )
+
+    result.figures = _arrange(variables, layout, same_y, each, together)
+    return result
+
+
+def decompose(
+    series,
+    *,
+    method: str = "statsmodels",
+    period: int = 12,
+    variable: Optional[str] = None,
+    **prepare_kwargs,
+) -> Result:
+    """Seasonal decomposition of one variable (``variable`` or the first), with its ACF and PACF.
+
+    ``method``: "statsmodels" (additive, seasons of ``period`` points) or "prophet"
+    (trend plus yearly, weekly and daily seasonalities). Uses the dates as recorded.
+    """
+    s = _series(series, prepare_kwargs)
+    method = _choice("method", method, ("statsmodels", "prophet"))
+    col = _variable(s, variable)
+    values = s.raw[col]
+    result = _base(
+        "decompose",
+        f"Seasonal Decomposition of {col}",
+        s,
+        method=method,
+        period=int(period),
+        variable=col,
+    )
+    if method == "statsmodels":
+        from statsmodels.tsa.seasonal import seasonal_decompose
+
+        try:
+            parts = seasonal_decompose(values, model="additive", period=int(period))
+        except Exception as exc:  # Too short, missing values...
+            result.note(
+                "warning", f"Decomposition failed: {exc}", "decomposition_failed"
+            )
+        else:
+            components = pd.DataFrame(
+                {
+                    "observed": parts.observed,
+                    "trend": parts.trend,
+                    "seasonal": parts.seasonal,
+                    "resid": parts.resid,
+                }
+            )
+            result.tables["components"] = components
+            result.figures["decomposition"] = figs.components_figure(
+                components,
+                f"Seasonal decomposition of {col} (additive, period {int(period)})",
+            )
+    else:
+        Prophet = _prophet(result)
+        frame = values.to_frame().reset_index()
+        frame.columns = ["ds", "y"]
+        frame["y"] = frame["y"].ffill()
+        try:
+            model = Prophet(
+                yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True
+            )
+            model.fit(frame)
+            prediction = model.predict(frame[["ds"]])
+        except Exception as exc:  # Stan and pandas errors alike.
+            result.note("warning", f"Prophet failed: {exc}", "decomposition_failed")
+        else:
+            keep = [
+                c for c in ("trend", "yearly", "weekly", "daily") if c in prediction
+            ]
+            result.tables["components"] = prediction.set_index("ds")[keep]
+            result.figures["decomposition"] = figs.prophet_components_figure(
+                prediction, f"Prophet Decomposition of {col}"
+            )
+    result.figures["acf_pacf"], result.tables["correlogram"] = _correlogram(
+        values.dropna(), col
+    )
+    return result
+
+
+def _correlogram(values: pd.Series, col: str):
+    from statsmodels.tsa.stattools import acf, pacf
+
+    n = len(values)
+    lags = max(1, min(int(np.ceil(10 * np.log10(max(n, 2)))), n - 1))
+    acf_values, acf_ci = acf(values, nlags=lags, alpha=0.05, fft=False)
+    pacf_lags = max(1, min(lags, n // 2 - 1))
+    pacf_values, pacf_ci = pacf(values, nlags=pacf_lags, alpha=0.05, method="ywm")
+    fig = figs.correlogram_figure(
+        acf_values, acf_ci, pacf_values, pacf_ci, f"ACF and PACF of {col}"
+    )
+    table = pd.DataFrame(
+        {"ACF": pd.Series(acf_values), "PACF": pd.Series(pacf_values)}
+    ).rename_axis("lag")
+    return fig, table
+
+
+def anomalies(
+    series,
+    *,
+    contamination: float = 0.05,
+    joint: bool = False,
+    local: bool = True,
+    window: int = 15,
+    layout: str = "panels",
+    same_y: bool = False,
+    **prepare_kwargs,
+) -> Result:
+    """Unusual points by Isolation Forest, on the unsmoothed values.
+
+    ``joint``: dates whose combination of values is unusual (several variables,
+    standardized). ``local``: judge each point against the rolling median of
+    ``window`` points around it, so a trend's first and last values are not flagged.
+    """
+    s = _series(series, prepare_kwargs)
+    layout, same_y = _layout(layout, same_y)
+    variables = list(s.variables)
+    joint = bool(joint) and len(variables) > 1
+    result = _base(
+        "anomalies",
+        "Anomaly Detection (Isolation Forest)",
+        s,
+        contamination=contamination,
+        joint=joint,
+        local=local,
+        window=int(window),
+        layout=layout,
+        same_y=same_y,
+    )
+    if s.smooth > 0:
+        result.note(
+            "note",
+            "Anomalies are found on the unsmoothed values: a rolling mean would flatten the spikes.",
+            "unsmoothed",
+        )
+    data = s.data[variables]
+    judged = forecasting.local_deviation(data, int(window)) if local else data
+    if joint:
+        joint_flags = forecasting.joint_anomalies(judged, contamination)
+        flags = pd.DataFrame(
+            {col: joint_flags & data[col].notna() for col in variables}
+        )
+        result.values["joint_count"] = int(joint_flags.sum())
+    else:
+        flags = pd.DataFrame(
+            {
+                col: forecasting.value_anomalies(judged[col], contamination)
+                for col in variables
+            }
+        )
+    result.figures = _arrange(
+        variables,
+        layout,
+        same_y,
+        lambda col: figs.anomaly_figure(data, flags, [col], True, False, joint),
+        lambda facets, same: figs.anomaly_figure(
+            data, flags, variables, facets, same, joint
+        ),
+        single="together",
+    )
+    result.values["flags"] = flags
+    result.values["counts"] = {col: int(flags[col].sum()) for col in variables}
+    rows = flags.any(axis=1)
+    table = data[rows].copy()
+    if not joint and len(variables) > 1:
+        table["Anomalous in"] = flags[rows].apply(
+            lambda r: ", ".join(c for c in variables if r[c]), axis=1
+        )
+    result.tables["flagged"] = table
+    return result
+
+
+PROFILE_UNITS = {
+    "hour": "Hour of Day",
+    "weekday": "Day of Week",
+    "month": "Month",
+    "quarter": "Quarter",
+    "year": "Year",
+}
+PROFILE_AGGREGATIONS = ("mean", "median", "sum", "min", "max", "std")
+
+
+def profiles(
+    series,
+    *,
+    unit: str = "hour",
+    kind: str = "box",
+    agg: str = "mean",
+    variable: Optional[str] = None,
+    **prepare_kwargs,
+) -> Result:
+    """One variable by hour of day, day of week, month, quarter or year: boxes, or a
+    line of ``agg`` per period with ±1 SD. Uses the dates as recorded."""
+    s = _series(series, prepare_kwargs)
+    unit = _choice("unit", unit, tuple(PROFILE_UNITS))
+    kind = _choice("kind", kind, ("box", "line"))
+    agg = _choice("agg", agg, PROFILE_AGGREGATIONS)
+    col = _variable(s, variable)
+    frame = s.raw[[col]].copy()
+    index = frame.index
+    frame["profile"] = {
+        "hour": index.hour,
+        "weekday": index.dayofweek,
+        "month": index.month,
+        "quarter": index.quarter,
+        "year": index.year,
+    }[unit]
+    result = _base(
+        "profiles",
+        f"Temporal Profiles of {col}",
+        s,
+        unit=unit,
+        kind=kind,
+        agg=agg,
+        variable=col,
+    )
+    summary = frame.groupby("profile")[col].agg([agg, "std"])
+    summary.columns = ["value", "std"]
+    result.tables["summary"] = summary
+    label = PROFILE_UNITS[unit]
+    result.figures["profile"] = (
+        figs.profile_box_figure(frame, col, label)
+        if kind == "box"
+        else figs.profile_line_figure(summary, col, label, agg.capitalize())
+    )
+    return result
+
+
+CALENDAR_YEAR_PX = 180  # Height per year of the daily calendar heatmap.
+CALENDAR_GREENS = ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"]
+
+
+def calendar(
+    series,
+    *,
+    kind: str = "daily",
+    colorscale: str = "Viridis",
+    variable: Optional[str] = None,
+    **prepare_kwargs,
+) -> Result:
+    """A calendar heatmap of one variable: "daily" (every year, GitHub style) or
+    "hourly" (a month grid of hours, in ``colorscale``). Needs plotly-calheatmap."""
+    s = _series(series, prepare_kwargs)
+    kind = _choice("kind", kind, ("daily", "hourly"))
+    col = _variable(s, variable)
+    try:
+        from plotly_calheatmap import calheatmap, hourly_calheatmap
+    except ImportError as exc:
+        raise EDALensError(
+            "The calendar heatmap needs plotly-calheatmap: pip install plotly-calheatmap"
+        ) from exc
+    agg = s.agg if s.freq else "mean"
+    result = _base(
+        "calendar",
+        f"Calendar Heatmap of {col}",
+        s,
+        kind=kind,
+        colorscale=colorscale,
+        variable=col,
+    )
+    if kind == "daily":
+        daily = s.raw[[col]].resample("D").agg(agg).reset_index()
+        daily.columns = ["date", col]
+        years = max(1, daily["date"].dt.year.nunique())
+        fig = calheatmap(
+            data=daily,
+            x="date",
+            y=col,
+            colors=CALENDAR_GREENS,
+            scale_type="linear",
+            zero_color="#161b22",
+            nan_color="aliceblue",
+            replace_nans_with_zeros=False,
+            annotations=False,
+            month_lines=True,
+            week_start="monday",
+            vertical=False,
+            navigation=False,
+            skip_empty_years=True,
+            # One row per year: Plotly needs the gap below 1 / (rows - 1).
+            total_height=CALENDAR_YEAR_PX * years,
+            space_between_plots=min(0.08, 0.5 / max(1, years - 1)),
+            gap=2,
+            title=f"Daily Calendar Heatmap – {col} ({s.agg_label})",
+        )
+        result.tables["values"] = daily.set_index("date")
+    else:
+        hourly = s.raw[[col]].resample(FREQ["Hourly"]).agg(agg).reset_index()
+        hourly.columns = ["datetime", col]
+        hourly[col] = hourly[col].ffill().fillna(0)
+        fig = hourly_calheatmap(
+            data=hourly,
+            x="datetime",
+            y=col,
+            colorscale=colorscale,
+            title=f"Hourly {col} Heatmap ({s.agg_label})",
+        )
+        fig.update_layout(height=850)
+        result.tables["values"] = hourly.set_index("datetime")
+    result.figures["calendar"] = fig
+    return result
+
+
+MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+# profile: (period column, x axis title, label of a period value, title word)
+HEATMAP_PROFILES = {
+    "monthly": ("month", "Month", lambda m: MONTHS[m - 1], "Monthly"),
+    "hourly": ("hour", "Hour of Day", lambda h: f"{h:02d}:00", "Hourly"),
+    "yearly": ("year", "Year", lambda y: y, "Yearly"),
+    "weekday": ("weekday", "Day of Week", lambda d: WEEKDAYS[d], "Weekday"),
+    "week": ("week", "Week of Year", lambda w: int(w), "Week of Year"),
+}
+
+
+def heatmap_profiles(
+    series,
+    *,
+    profile: str = "monthly",
+    agg: str = "mean",
+    variable: Optional[str] = None,
+    **prepare_kwargs,
+) -> Result:
+    """A heatmap of ``agg`` per year (rows) and month, hour, weekday or week of year
+    (columns); "yearly" is one row of years. Uses the dates as recorded."""
+    s = _series(series, prepare_kwargs)
+    profile = _choice("profile", profile, tuple(HEATMAP_PROFILES))
+    agg = _choice("agg", agg, PROFILE_AGGREGATIONS)
+    col = _variable(s, variable)
+    frame = s.raw[[col]].copy()
+    index = frame.index
+    frame["year"] = index.year
+    frame["month"] = index.month
+    frame["hour"] = index.hour
+    frame["weekday"] = index.dayofweek
+    frame["week"] = index.isocalendar().week.to_numpy()
+    period, x_label, name, word = HEATMAP_PROFILES[profile]
+    title = f"{word} Heatmap ({agg.capitalize()})"
+    result = _base(
+        "heatmap_profiles",
+        f"Time Profiles Heatmap of {col}",
+        s,
+        profile=profile,
+        agg=agg,
+        variable=col,
+    )
+    if profile == "yearly":
+        matrix = frame.groupby("year")[col].agg(agg).to_frame().T
+        fig = figs.heatmap_profile_figure(
+            matrix, col, x_label, "", matrix.columns, ["Value"], title
+        )
+    else:
+        matrix = frame.groupby(["year", period])[col].agg(agg).unstack()
+        # Only the periods present (a short series may cover a few months or a single hour).
+        fig = figs.heatmap_profile_figure(
+            matrix,
+            col,
+            x_label,
+            "Year",
+            [name(c) for c in matrix.columns],
+            matrix.index,
+            title,
+        )
+    result.tables["matrix"] = matrix
+    result.figures["heatmap"] = fig
+    return result
+
+
+FORECAST_METHODS = {
+    "prophet": forecasting.PROPHET,
+    "ets": forecasting.ETS,
+    "sarima": forecasting.SARIMA,
+}
+
+
+def forecast(
+    series,
+    *,
+    method: str = "prophet",
+    horizon: Optional[int] = None,
+    ci: float = 0.95,
+    flag_anomalies: bool = True,
+    contamination: float = 0.05,
+    layout: str = "panels",
+    same_y: bool = False,
+    **prepare_kwargs,
+) -> Result:
+    """Forecast each variable ``horizon`` steps ahead (None: by ``freq``, e.g. 12 months)
+    with "prophet", "ets" (Holt-Winters) or "sarima", with a ``ci`` prediction interval.
+    ``flag_anomalies`` runs Isolation Forest on the residuals."""
+    s = _series(series, prepare_kwargs)
+    layout, same_y = _layout(layout, same_y)
+    key = _choice("method", method, tuple(FORECAST_METHODS))
+    name = FORECAST_METHODS[key]
+    unit, _, _, default = HORIZONS[s.freq]
+    horizon = int(horizon) if horizon is not None else default
+    ci_level = ci * 100 if ci <= 1 else ci  # 0.95 or 95.
+    result = _base(
+        "forecast",
+        f"{name} forecast",
+        s,
+        method=key,
+        horizon=horizon,
+        ci=ci_level / 100,
+        flag_anomalies=flag_anomalies,
+        contamination=contamination,
+        layout=layout,
+        same_y=same_y,
+    )
+    if key == "prophet":
+        _prophet(result)
+    variables = list(s.variables)
+    fits, flags, details = {}, {}, {}
+    for col in variables:
+        try:
+            values = (
+                forecasting.prophet_series(s.data[col])
+                if key == "prophet"
+                else forecasting.regular_series(s.data[col])
+            )
+            season = (
+                None
+                if key == "prophet"
+                else forecasting.season_length(values, s.freq_label)
+            )
+            fits[col] = forecasting.fit_forecast(
+                values, name, horizon, season, ci_level
+            )
+        except forecasting.ForecastError as exc:
+            result.note(
+                "warning",
+                f"{col}: {exc}" if len(variables) > 1 else str(exc),
+                "forecast_failed",
+            )
+            continue
+        flags[col] = (
+            forecasting.residual_anomalies(fits[col], contamination)
+            if flag_anomalies
+            else None
+        )
+        if key == "prophet":
+            season_note = "seasonalities chosen by Prophet"
+        else:
+            season_note = (
+                f"season of {season} steps"
+                if season
+                else "no seasonality (fewer than two full seasons)"
+            )
+        anomaly_note = (
+            f" · {int(flags[col].sum())} anomalous points flagged"
+            if flags[col] is not None
+            else ""
+        )
+        details[col] = f"{len(values)} observations · {season_note}{anomaly_note}"
+    result.values.update(details=details, flags=flags, unit=unit)
+    result.tables.update(fits)
+    if not fits:
+        return result
+    summary = s.agg_label
+    result.figures = _arrange(
+        list(fits),
+        layout,
+        same_y,
+        lambda col: forecasting.forecast_figure(
+            fits[col],
+            f"{name} forecast for {col} ({summary})",
+            col,
+            ci_level,
+            flags[col],
+        ),
+        lambda facets, same: forecasting.forecasts_figure(
+            fits,
+            f"{name} forecasts ({summary})",
+            ci_level,
+            flags,
+            facets=facets,
+            same_y=same,
+        ),
+    )
+    return result
+
+
+def _changepoints_of(
+    Prophet,
+    frame: pd.DataFrame,
+    flexibility: float,
+    percentile: Optional[float],
+    n: Optional[int],
+    yearly: bool,
+):
+    """Fit Prophet with many candidate changepoints and keep the largest trend changes:
+    those above the ``percentile`` of |delta|, or the ``n`` largest."""
+    candidates = min(50, max(5, len(frame) // 10))
+    model = Prophet(
+        yearly_seasonality=yearly,
+        weekly_seasonality=False,
+        daily_seasonality=False,
+        n_changepoints=candidates,
+        changepoint_range=0.95,
+        changepoint_prior_scale=flexibility,
+        seasonality_mode="additive",
+    )
+    model.fit(frame)
+    prediction = model.predict(frame)
+    deltas = np.array(model.params["delta"]).mean(axis=0)
+    size = np.abs(deltas)
+    if n is None:
+        chosen = np.where(size >= np.percentile(size, percentile))[0]
+    else:
+        chosen = np.argsort(size)[::-1][:n]
+    chosen = np.sort(chosen)  # Chronological, for plotting.
+    dates = model.changepoints.iloc[chosen]
+    table = pd.DataFrame(
+        {"Date": dates.values, "Delta": deltas[chosen], "Abs Delta": size[chosen]}
+    )
+    if len(table):
+        table = table.sort_values("Abs Delta", ascending=False)
+    return prediction, dates, table
+
+
+def changepoints(
+    series,
+    *,
+    flexibility: float = 0.15,
+    mode: str = "auto",
+    percentile: float = 90,
+    n: int = 5,
+    yearly: bool = False,
+    layout: str = "panels",
+    same_y: bool = False,
+    **prepare_kwargs,
+) -> Result:
+    """Where each variable's trend changes, by Prophet. ``flexibility``: the changepoint
+    prior scale (higher: more changes). ``mode``: "auto" keeps changes above the
+    ``percentile`` of their sizes; "fixed" keeps the ``n`` largest."""
+    s = _series(series, prepare_kwargs)
+    layout, same_y = _layout(layout, same_y)
+    mode = _choice("mode", mode, ("auto", "fixed"))
+    result = _base(
+        "changepoints",
+        "Changepoint Analysis (Prophet)",
+        s,
+        flexibility=flexibility,
+        mode=mode,
+        percentile=percentile,
+        n=int(n),
+        yearly=yearly,
+        layout=layout,
+        same_y=same_y,
+    )
+    Prophet = _prophet(result)
+    variables = list(s.variables)
+    fitted, tables = {}, {}
+    for col in variables:
+        frame = s.data[col].rename_axis("ds").reset_index()
+        frame.columns = ["ds", "y"]
+        frame["y"] = frame["y"].ffill().bfill()
+        prediction, dates, table = _changepoints_of(
+            Prophet,
+            frame,
+            flexibility,
+            percentile if mode == "auto" else None,
+            int(n) if mode == "fixed" else None,
+            yearly,
+        )
+        fitted[col] = (frame, prediction, dates)
+        tables[col] = table
+    result.values["by_variable"] = tables
+    found = [
+        t.assign(Variable=col)[["Variable", *t.columns]]
+        for col, t in tables.items()
+        if len(t)
+    ]
+    result.tables["changepoints"] = (
+        pd.concat(found, ignore_index=True)
+        if found
+        else pd.DataFrame(columns=["Variable", "Date", "Delta", "Abs Delta"])
+    )
+    none = [col for col, t in tables.items() if not len(t)]
+    if none:
+        result.note(
+            "info",
+            f"No significant changepoints detected for {', '.join(none)}.",
+            "no_changepoints",
+        )
+    result.figures = _arrange(
+        variables,
+        layout,
+        same_y,
+        lambda col: figs.changepoint_figure(*fitted[col], f"Changepoints - {col}"),
+        lambda facets, same: forecasting.changepoints_figure(
+            fitted,
+            "Changepoints (dotted lines, in each series' color)",
+            facets=facets,
+            same_y=same,
+        ),
+    )
+    return result
+
+
+def trend(
+    series, *, layout: str = "panels", same_y: bool = False, **prepare_kwargs
+) -> Result:
+    """Linear and quadratic trends of each variable against time (gaps in the dates count),
+    with slope per day and per year, R² and the slope's p-value."""
+    s = _series(series, prepare_kwargs)
+    layout, same_y = _layout(layout, same_y)
+    result = _base("trend", "Trend Analysis", s, layout=layout, same_y=same_y)
+    fits, rows = {}, []
+    for col in s.variables:
+        try:
+            fitted, summary = forecasting.trend_fit(s.data[col])
+        except forecasting.ForecastError as exc:
+            result.note("warning", f"{col}: {exc}", "trend_failed")
+            continue
+        fits[col] = fitted
+        rows.append({"Variable": col, **summary})
+    result.tables["summary"] = pd.DataFrame(rows)
+    result.values["fits"] = fits
+    if not fits:
+        return result
+    subtitle = f"{s.agg_label}, {s.freq_label} granularity"
+    result.figures = _arrange(
+        list(fits),
+        layout,
+        same_y,
+        lambda col: figs.trend_figure(
+            s.smoothed, {col: fits[col]}, True, False, s.smooth, subtitle
+        ),
+        lambda facets, same: figs.trend_figure(
+            s.smoothed, fits, facets, same, s.smooth, subtitle
+        ),
+        single="together",
+    )
+    return result

@@ -141,10 +141,17 @@ def _chart_actions(fig, key: str) -> None:
         )
 
 
-def plotly_chart(fig, code: Optional[str] = None, **kwargs) -> None:
+CODE_CAPTIONS = {
+    "EDALens": "Recreates this chart with EDALens in a notebook or script (pip install edalens).",
+    "Plotly": "Recreates this chart with pandas and plotly express alone.",
+}
+
+
+def plotly_chart(fig, code=None, **kwargs) -> None:
     """``st.plotly_chart`` with the chosen camera format, "Add to report" and a PDF download.
 
-    ``code``: Python that recreates the chart, shown in a "Python code" expander.
+    ``code``: Python that recreates the chart, shown in a "Python code" expander; a dict
+    ({"EDALens": ..., "Plotly": ...}) shows each in its own tab.
     """
     image_format = st.session_state.get(IMAGE_FORMAT_KEY, "png")
     config = {
@@ -157,10 +164,41 @@ def plotly_chart(fig, code: Optional[str] = None, **kwargs) -> None:
     key = _chart_key()
     st.plotly_chart(fig, config=config, key=key, **kwargs)
     _chart_actions(fig, key)
-    if code:
+    if isinstance(code, dict):
+        code = {label: text for label, text in code.items() if text}
+        if len(code) == 1:
+            ((label, text),) = code.items()
+            code = text
+    if isinstance(code, dict):
         with st.expander("🐍 Python code"):
-            st.caption("Recreates this chart with pandas and plotly express in a notebook or script.")
+            for tab, (label, text) in zip(st.tabs(list(code)), code.items()):
+                with tab:
+                    st.caption(CODE_CAPTIONS.get(label, ""))
+                    st.code(text, language="python")
+    elif code:
+        with st.expander("🐍 Python code"):
+            st.caption("Recreates this chart with pandas and plotly express in a notebook or script."
+                       if "plotly.express" in code else CODE_CAPTIONS["EDALens"])
             st.code(code, language="python")
+
+
+def show_notes(notes, skip: Sequence[str] = (), wording: Optional[dict] = None) -> None:
+    """Show a result's notes: a quiet caption, an info box or a warning.
+
+    ``skip``: note codes to leave out (the page shows them its own way). ``wording``:
+    code -> the page's own text, or a function of the note's text.
+    """
+    for note in notes:
+        if note.code in skip:
+            continue
+        text = (wording or {}).get(note.code, note.text)
+        text = text(note.text) if callable(text) else text
+        if note.level == "warning":
+            st.warning(f"⚠️ {text}")
+        elif note.level == "info":
+            st.info(f"ℹ️ {text}")
+        else:
+            st.caption(f"ℹ️ {text}")
 
 
 def pyplot(fig, **kwargs) -> None:

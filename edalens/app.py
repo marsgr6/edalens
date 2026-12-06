@@ -3,7 +3,7 @@ import os
 import streamlit as st
 
 from edalens.utils.data_processing import load_preset_data
-from edalens.utils.modules import MODULE_ENV, MODULES, module_name
+from edalens.utils.modules import MODULE_ENV, MODULES, module_base, module_name, module_plots, module_title
 from edalens.utils.ui import export_settings, sidebar_menu
 
 PAGES = ["Load data", "Missing Data Imputation", "Statistics", "Visualization", "Time Series", "Report", "About"]
@@ -25,7 +25,7 @@ def current_module():
     return None
 
 
-def show_page(selected):
+def show_page(selected, plots=None):
     if selected == "Load data":
         from edalens.views.home import home
         home()
@@ -37,7 +37,7 @@ def show_page(selected):
         statistics()
     elif selected == "Visualization":
         from edalens.views.visualization import visualization
-        visualization()
+        visualization(plots=plots)
     elif selected == "Time Series":
         from edalens.views.time_series import time_series_analysis
         time_series_analysis()
@@ -58,8 +58,10 @@ def sidebar_tools(selected):
 
 def main():
     module = current_module()
-    title, pages = MODULES[module] if module else ("EDALens App", PAGES)
-    st.set_page_config(layout="wide", page_title=f"EDALens · {title}" if module else title, page_icon="🚀")
+    base = module_base(module)
+    title, pages = MODULES[base] if module else ("EDALens App", PAGES)
+    label = module_title(module) or title
+    st.set_page_config(layout="wide", page_title=f"EDALens · {label}" if module else title, page_icon="🚀")
     published = st.query_params.get("report")
     if published:  # A link from "Publish link" on the Report page.
         from edalens.views.report import show_published
@@ -67,7 +69,7 @@ def main():
         return
     preset = load_preset_data(st.session_state) or st.session_state.get("preset_data_loaded")
 
-    if module == "timeseries":
+    if base == "timeseries":
         # The Time Series sections are the main menu; the Report is its last entry.
         from edalens.views.time_series import time_series_analysis
         selected = time_series_analysis(title="EDALens · Time Series", extra_sections=("Report",),
@@ -81,11 +83,11 @@ def main():
         # A module opened with data (show(df, module=...)) starts on its own page.
         start = pages.index(title) if module and preset else 0
         selected = sidebar_menu(
-            f"EDALens · {title}" if module else "EDALens", pages, icons=[ICONS[p] for p in pages],
+            f"EDALens · {label}" if module else "EDALens", pages, icons=[ICONS[p] for p in pages],
             menu_icon="cast", default=start,
         )
         sidebar_tools(selected)
-    show_page(selected)
+    show_page(selected, plots=module_plots(module))
 
 
 if __name__ == "__main__":
