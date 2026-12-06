@@ -32,14 +32,16 @@ def sidebar_menu(
     icons: Sequence[str],
     menu_icon: Optional[str] = None,
     key: Optional[str] = None,
+    default: int = 0,
 ) -> str:
     """A navigation menu: option_menu on a server, a plain radio in the browser.
 
-    Call it inside ``with st.sidebar:``. Returns the selected option.
+    Call it inside ``with st.sidebar:``. Returns the selected option; ``default``
+    is the index of the one selected at first.
     """
     if in_browser():
         st.markdown(f"### {title}")
-        return st.radio(title, list(options), label_visibility="collapsed", key=key)
+        return st.radio(title, list(options), index=default, label_visibility="collapsed", key=key)
     from streamlit_option_menu import option_menu
 
     return option_menu(
@@ -47,7 +49,7 @@ def sidebar_menu(
         options=list(options),
         icons=list(icons),
         menu_icon=menu_icon,
-        default_index=0,
+        default_index=default,
         key=key,
     )
 

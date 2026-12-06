@@ -192,17 +192,23 @@ def run_colab(
     install: bool = True,
     startup_timeout: float = STARTUP_TIMEOUT,
     tunnel_timeout: float = TUNNEL_TIMEOUT,
+    module: Optional[str] = None,
 ) -> ColabApp:
     """Install requirements (once), start EDALens, and expose it through localtunnel.
 
     Returns once the app answers locally and the tunnel has a public URL. The
     returned object shows the link and tunnel password when displayed in a
-    notebook; call ``.stop()`` to shut both down.
+    notebook; call ``.stop()`` to shut both down. ``module`` opens one part of
+    the app, as ``edalens.show(module=...)`` does.
     """
+    from edalens.utils.modules import MODULE_ENV, module_name
+
+    module = module_name(module)
     if install:
         install_requirements()
     print("Starting EDALens...", flush=True)
-    server = EDALensServer(choose_port(port)).start(startup_timeout)
+    env = {MODULE_ENV: module} if module else {}
+    server = EDALensServer(choose_port(port), env=env).start(startup_timeout)
     print("Opening the public tunnel...", flush=True)
     try:
         tunnel, public_root = _open_tunnel(server.port, tunnel_timeout)

@@ -170,6 +170,7 @@ _NO_DATES = {
           "(Data Cleaning → 📆 Parse a column as dates), or load a time-series CSV here.",
     False: "📅 This file has no column whose values read as dates, so it cannot be used as a time series.",
 }
+PRELOADED = "Preloaded data"  # LOADED_SOURCE's label in the Time Series module (no Load data page).
 
 
 def _loaded_frame():
@@ -320,13 +321,16 @@ def _trend_figure(smoothed, fits, facets, same_y, window, subtitle):
     return fig
 
 
-def time_series_analysis():
+def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=None, standalone=False):
+    """The Time Series page. ``extra_sections`` are more menu entries (the Time Series module
+    adds "Report"): picking one returns its name for the caller to show. ``sidebar(section)``
+    adds the caller's sidebar tools under the menu. ``standalone``: the Time Series module,
+    where there is no Load data page to refer to."""
     start_charts()
-    #st.subheader("📈 Time Series Analysis & Anomaly Detection")
 
     with st.sidebar:
         analysis_section = sidebar_menu(
-            "Analysis Section",
+            title,
             [
                 "Load Data",
                 "Time Series Visualization",
@@ -337,11 +341,17 @@ def time_series_analysis():
                 "Heatmap Profiles",
                 "Forecasting",
                 "Changepoint Analysis",
-                "Trend Analysis"
+                "Trend Analysis",
+                *extra_sections,
             ],
-            icons=["upload", "bar-chart", "graph-up", "exclamation-triangle", "clock", "calendar", "heatmap", "predict", "pin-angle", "trending-up"],
+            icons=["upload", "bar-chart", "graph-up", "exclamation-triangle", "clock", "calendar", "heatmap",
+                   "predict", "pin-angle", "trending-up"] + ["journal-richtext"] * len(extra_sections),
             menu_icon="clock",
         )
+        if sidebar:
+            sidebar(analysis_section)
+    if analysis_section in extra_sections:
+        return analysis_section
 
     if analysis_section == "Load Data":
         na_values = ['', 'NA', 'N/A', 'na', 'n/a', 'NaN', 'nan', 'NULL', 'null', 'missing', '-', '--']
@@ -350,12 +360,15 @@ def time_series_analysis():
         loaded = _loaded_frame()
         sources = ([LOADED_SOURCE] if loaded is not None else []) + ["Upload CSV", "GitHub Link"]
         source_type = st.radio("Select data source", sources, key="ts_source_type",
-                               help="The Load data page's dataset includes its cleaning steps (filters, "
-                                    "parsed dates, recoding...).")
+                               format_func=lambda s: PRELOADED if standalone and s == LOADED_SOURCE else s,
+                               help="The data the app was started with (edalens.show(df), --data)."
+                               if standalone else "The Load data page's dataset includes its cleaning "
+                                                  "steps (filters, parsed dates, recoding...).")
 
         if source_type == LOADED_SOURCE:
             df = loaded
-            st.caption(f"{len(df)} rows × {df.shape[1]} columns from the Load data page.")
+            st.caption(f"{len(df)} rows × {df.shape[1]} columns "
+                       + ("preloaded." if standalone else "from the Load data page."))
         elif source_type == "Upload CSV":
             uploaded_file = st.file_uploader("Upload your CSV file", type=["csv"])
             if uploaded_file:
@@ -388,7 +401,7 @@ def time_series_analysis():
         if df is not None:
             candidates = date_columns(df)
             if not candidates:
-                st.warning(_NO_DATES[source_type == LOADED_SOURCE])
+                st.warning(_NO_DATES[source_type == LOADED_SOURCE and not standalone])
                 st.stop()
             date_col = st.selectbox("Select the date column", candidates, key=f"ts_date_col_{source_type}",
                                     help="Only columns whose values read as dates are listed.")

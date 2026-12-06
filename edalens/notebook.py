@@ -179,6 +179,7 @@ def walk(
     display: bool = True,
     install: bool = True,
     mode: str = "server",
+    module: Optional[str] = None,
 ) -> "NotebookApp | BrowserApp":
     """Start EDALens with ``df`` preloaded and show it in the notebook output.
 
@@ -186,6 +187,9 @@ def walk(
     ``mode="browser"`` runs the app inside the notebook's browser with stlite,
     with no server, port or tunnel (works in Colab and on remote kernels);
     ``port``, ``startup_timeout`` and ``install`` do not apply to it.
+
+    ``module`` opens one part of the app (``"timeseries"``, ``"visualization"``
+    or ``"statistics"``), as ``edalens.show(module=...)`` does.
 
     ``df=None`` opens the app on its data-loading page. ``display=False`` only
     starts the server; call ``.display()`` on the result to show it later.
@@ -199,8 +203,11 @@ def walk(
         raise TypeError(
             f"walk() expects a pandas DataFrame or Series, not {type(df).__name__}."
         )
+    from edalens.utils.modules import MODULE_ENV, module_name
+
+    module = module_name(module)
     if mode == "browser":
-        return walk_browser(df, height=height, display=display)
+        return walk_browser(df, height=height, display=display, module=module)
     if mode != "server":
         raise ValueError(f"mode must be 'server' or 'browser', not {mode!r}.")
     colab = _in_colab()
@@ -212,6 +219,8 @@ def walk(
     env: Dict[str, str] = dict(COLAB_STREAMLIT_ENV) if colab else {}
     if data_path is not None:
         env[PRESET_DATA_ENV] = str(data_path)
+    if module:
+        env[MODULE_ENV] = module
     try:
         server = EDALensServer(choose_port(port), env=env).start(startup_timeout)
     except BaseException:

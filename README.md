@@ -21,6 +21,7 @@ edalens.walk(df)                    # the app inside your notebook, df preloaded
 edalens.walk(df, mode="browser")    # same, with no server at all (Colab, JupyterHub)
 edalens.show(df)                    # the app in its own browser tab, df preloaded
 edalens.show(df, mode="browser")    # same tab, with Python running in the browser
+edalens.show(df, module="timeseries")  # only one part of the app (see Modules below)
 ```
 
 > **Status:** under active development. Some combinations (heavy faceting, very
@@ -87,6 +88,7 @@ edalens --port 8600          # fail instead of switching if 8600 is taken
 edalens --no-browser         # only print the URL
 edalens --data sales.csv     # preload a CSV (a path or a URL)
 edalens --browser            # browser mode, in its own tab (see below)
+edalens --module timeseries  # only the Time Series module (see Modules below)
 python -m edalens --help     # same launcher without the console script
 ```
 
@@ -100,6 +102,29 @@ of Prophet's model. It is a quick way to check what browser mode, Colab's
 ```bash
 python -c "import edalens; edalens.walk(None, mode='browser', display=False).save('edalens.html')"
 python -m http.server 8611   # then open http://localhost:8611/edalens.html
+```
+
+**Modules** — open only the part of the app a task needs. `--module`
+(terminal) and `module=` (`show()`, `walk()`, `run_colab()`) work in server and
+browser mode:
+
+| Module | Sidebar menu |
+|---|---|
+| `timeseries` (or `ts`) | The Time Series sections themselves (Load Data, Visualization, Decomposition, Anomalies, … Trend Analysis), then Report |
+| `visualization` (or `viz`) | Load data · Missing Data Imputation · Visualization · Report |
+| `statistics` (or `stats`) | Load data · Missing Data Imputation · Statistics · Report |
+
+With data preloaded (`show(df, module="visualization")`, `--data`), the app
+opens straight on the module's page. A `?module=stats` URL parameter overrides
+the choice; leaving it out (or `all`) opens the whole app.
+
+```bash
+edalens --module timeseries --data https://raw.githubusercontent.com/jbrownlee/Datasets/master/daily-min-temperatures.csv
+```
+
+```python
+edalens.walk(df, module="statistics")
+edalens.show(df, module="viz", mode="browser")
 ```
 
 **Python / Jupyter** — `show()` returns once the server answers its health
@@ -271,11 +296,12 @@ The app recommends: *load → apply one operation → check preview → download
 
 ```
 edalens/                  The pip package
-  app.py                  Streamlit entry point: page config + sidebar router
+  app.py                  Streamlit entry point: page config + sidebar router (whole app or one module)
   launcher.py             Local launcher: `edalens` command and edalens.show()
   notebook.py             edalens.walk(df): the app inside a notebook cell
   browser.py              edalens.walk(df, mode="browser"): the app in the browser via stlite
   colab.py                Google Colab: edalens.run_colab() (installs requirements, opens a localtunnel link)
+  utils/modules.py        Module names (timeseries, visualization, statistics) and their pages
   views/
     home.py               Data upload & preprocessing
     missing_data.py       Missing-value overview, drop / impute

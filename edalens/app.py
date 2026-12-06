@@ -1,26 +1,31 @@
+import os
+
 import streamlit as st
 
 from edalens.utils.data_processing import load_preset_data
+from edalens.utils.modules import MODULE_ENV, MODULES, module_name
 from edalens.utils.ui import export_settings, sidebar_menu
 
-def main():
-    st.set_page_config(layout="wide", page_title="EDALens App", page_icon="🚀")
-    published = st.query_params.get("report")
-    if published:  # A link from "Publish link" on the Report page.
-        from edalens.views.report import show_published
-        show_published(published)
-        return
-    load_preset_data(st.session_state)
-    pages = ["Load data", "Missing Data Imputation", "Statistics", "Visualization", "Time Series", "Report", "About"]
-    with st.sidebar:
-        selected = sidebar_menu(
-            "EDALens", pages, icons=["house", "gear", "calculator", "bar-chart", "clock", "journal-richtext", "info-circle"], menu_icon="cast"
-        )
-        if selected in ("Statistics", "Visualization", "Time Series", "Report"):
-            export_settings()
-        from edalens.views.session import session_panel
-        session_panel()
-    
+PAGES = ["Load data", "Missing Data Imputation", "Statistics", "Visualization", "Time Series", "Report", "About"]
+ICONS = {
+    "Load data": "house", "Missing Data Imputation": "gear", "Statistics": "calculator",
+    "Visualization": "bar-chart", "Time Series": "clock", "Report": "journal-richtext", "About": "info-circle",
+}
+
+
+def current_module():
+    """The module to show (None: the whole app): a ?module= URL parameter, else EDALENS_MODULE."""
+    for value in (st.query_params.get("module"), os.environ.get(MODULE_ENV)):
+        if value:
+            try:
+                return module_name(value)
+            except ValueError as error:
+                st.error(str(error))
+                st.stop()
+    return None
+
+
+def show_page(selected):
     if selected == "Load data":
         from edalens.views.home import home
         home()
@@ -42,6 +47,46 @@ def main():
     elif selected == "About":
         from edalens.views.about import about
         about()
+
+
+def sidebar_tools(selected):
+    if selected in ("Statistics", "Visualization", "Time Series", "Report"):
+        export_settings()
+    from edalens.views.session import session_panel
+    session_panel()
+
+
+def main():
+    module = current_module()
+    title, pages = MODULES[module] if module else ("EDALens App", PAGES)
+    st.set_page_config(layout="wide", page_title=f"EDALens · {title}" if module else title, page_icon="🚀")
+    published = st.query_params.get("report")
+    if published:  # A link from "Publish link" on the Report page.
+        from edalens.views.report import show_published
+        show_published(published)
+        return
+    preset = load_preset_data(st.session_state) or st.session_state.get("preset_data_loaded")
+
+    if module == "timeseries":
+        # The Time Series sections are the main menu; the Report is its last entry.
+        from edalens.views.time_series import time_series_analysis
+        selected = time_series_analysis(title="EDALens · Time Series", extra_sections=("Report",),
+                                        sidebar=lambda section: sidebar_tools("Time Series"), standalone=True)
+        if selected == "Report":
+            from edalens.views.report import report_page
+            report_page()
+        return
+
+    with st.sidebar:
+        # A module opened with data (show(df, module=...)) starts on its own page.
+        start = pages.index(title) if module and preset else 0
+        selected = sidebar_menu(
+            f"EDALens · {title}" if module else "EDALens", pages, icons=[ICONS[p] for p in pages],
+            menu_icon="cast", default=start,
+        )
+        sidebar_tools(selected)
+    show_page(selected)
+
 
 if __name__ == "__main__":
     main()

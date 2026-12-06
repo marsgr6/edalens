@@ -50,18 +50,22 @@ BROWSER_REQUIREMENTS = [
 DATA_FILE = "edalens_data.json"
 ENTRYPOINT = "edalens_browser_app.py"
 # Same name as edalens.utils.data_processing.PRESET_DATA_ENV (see edalens.notebook).
-DATA_ENTRY_SOURCE = f"""import os
 
-os.environ["EDALENS_DATA"] = {DATA_FILE!r}
 
-from edalens.app import main
+def entry_source(data: bool, module: Optional[str] = None) -> str:
+    """The stlite entrypoint: sets the preloaded data file and the module, then runs the app."""
+    lines = ["import os", ""]
+    if data:
+        lines.append(f'os.environ["EDALENS_DATA"] = {DATA_FILE!r}')
+    if module:  # Same name as edalens.utils.modules.MODULE_ENV.
+        lines.append(f'os.environ["EDALENS_MODULE"] = {module!r}')
+    return "\n".join(lines + ["", "from edalens.app import main", "", "main()", ""])
 
-main()
-"""
-ENTRY_SOURCE = """from edalens.app import main
 
-main()
-"""
+DATA_ENTRY_SOURCE = entry_source(True)
+ENTRY_SOURCE = entry_source(False)
+
+
 DEFAULT_HEIGHT = 900
 LARGE_OUTPUT_BYTES = 50_000_000
 
@@ -98,14 +102,12 @@ def _script_json(value: object) -> str:
     return json.dumps(value).replace("</", "<\\/")
 
 
-def page_html(df: Optional[pd.DataFrame]) -> str:
+def page_html(df: Optional[pd.DataFrame], module: Optional[str] = None) -> str:
     """A standalone page that mounts EDALens with stlite, ``df`` preloaded."""
     files = dict(app_files())
     if df is not None:
         files[DATA_FILE] = frame_json(df)
-        files[ENTRYPOINT] = DATA_ENTRY_SOURCE
-    else:
-        files[ENTRYPOINT] = ENTRY_SOURCE
+    files[ENTRYPOINT] = entry_source(df is not None, module)
     options = {
         "requirements": BROWSER_REQUIREMENTS,
         "entrypoint": ENTRYPOINT,
@@ -133,9 +135,12 @@ class BrowserApp:
     """EDALens running in the notebook's browser; there is no server to stop."""
 
     def __init__(
-        self, df: Optional[pd.DataFrame], height: int = DEFAULT_HEIGHT
+        self,
+        df: Optional[pd.DataFrame],
+        height: int = DEFAULT_HEIGHT,
+        module: Optional[str] = None,
     ) -> None:
-        self.page = page_html(df)
+        self.page = page_html(df, module)
         self.height = height
         self._id = f"edalens-{secrets.token_hex(4)}"
 
@@ -182,9 +187,13 @@ class BrowserApp:
 
 
 def walk_browser(
-    df: Optional[pd.DataFrame], *, height: int = DEFAULT_HEIGHT, display: bool = True
+    df: Optional[pd.DataFrame],
+    *,
+    height: int = DEFAULT_HEIGHT,
+    display: bool = True,
+    module: Optional[str] = None,
 ) -> BrowserApp:
-    app = BrowserApp(df, height)
+    app = BrowserApp(df, height, module)
     if len(app.page) > LARGE_OUTPUT_BYTES:
         print(
             f"Warning: the embedded data makes this output {len(app.page) / 1e6:.0f} MB; "
@@ -216,13 +225,15 @@ class BrowserPageServer:
     and ``edalens --browser`` start it.
     """
 
-    def __init__(self, df: Optional[pd.DataFrame], port: int) -> None:
+    def __init__(
+        self, df: Optional[pd.DataFrame], port: int, module: Optional[str] = None
+    ) -> None:
         import tempfile
 
         self.port = port
         self._folder = tempfile.TemporaryDirectory(prefix="edalens-page-")
         self.path = Path(self._folder.name) / PAGE_NAME
-        BrowserApp(df).save(self.path)
+        BrowserApp(df, module=module).save(self.path)
         self.url = f"http://127.0.0.1:{port}/{PAGE_NAME}"
         self._server = None
         self._thread = None
@@ -283,5 +294,7 @@ class BrowserPageServer:
         return f'EDALens browser-mode page <a href="{self.url}" target="_blank">{self.url}</a> ({state})'
 
 
-def serve_browser(df: Optional[pd.DataFrame], port: int) -> BrowserPageServer:
-    return BrowserPageServer(df, port).start()
+def serve_browser(
+    df: Optional[pd.DataFrame], port: int, module: Optional[str] = None
+) -> BrowserPageServer:
+    return BrowserPageServer(df, port, module).start()

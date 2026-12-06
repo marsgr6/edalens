@@ -293,6 +293,7 @@ MODES = ("server", "browser")
 def show(
     df=None,
     *,
+    module: Optional[str] = None,
     mode: str = "server",
     port: Optional[int] = None,
     open_browser: bool = True,
@@ -301,6 +302,9 @@ def show(
     """Start EDALens on localhost without blocking, open it in a browser tab and return its handle.
 
     ``df`` (a pandas DataFrame) is preloaded, as with ``walk(df)``.
+    ``module`` opens one part of the app: ``"timeseries"`` (its sections are the
+    menu), ``"visualization"`` or ``"statistics"`` (with Load data, missing-data
+    imputation and the Report); None or ``"all"`` opens the whole app.
     ``mode="server"`` (default) runs a Streamlit server. ``mode="browser"`` serves
     the in-browser page (stlite: Python runs in the tab, as with
     ``walk(df, mode="browser")``) and needs no Streamlit process.
@@ -310,6 +314,9 @@ def show(
     """
     if mode not in MODES:
         raise ValueError(f"mode must be 'server' or 'browser', not {mode!r}.")
+    from edalens.utils.modules import MODULE_ENV, module_name
+
+    module = module_name(module)
     if df is not None:
         import pandas as pd
 
@@ -322,9 +329,9 @@ def show(
     if mode == "browser":
         from edalens.browser import serve_browser
 
-        server = serve_browser(df, choose_port(port))
+        server = serve_browser(df, choose_port(port), module=module)
     else:
-        env: Dict[str, str] = {}
+        env: Dict[str, str] = {MODULE_ENV: module} if module else {}
         data_path = None
         if df is not None:
             from edalens.notebook import PRESET_DATA_ENV, _write_data
@@ -390,8 +397,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="CSV",
         help="CSV file (path or URL) to preload, as edalens.show(df) does",
     )
+    parser.add_argument(
+        "--module",
+        metavar="NAME",
+        help="open one part of the app: timeseries (its sections are the menu), visualization "
+        "or statistics (with Load data, missing data and Report); default: the whole app",
+    )
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
+    from edalens.utils.modules import module_name
+
+    try:
+        args.module = module_name(args.module)
+    except ValueError as error:
+        parser.error(str(error))
 
     # Closing the terminal or a service manager's stop also shuts the server down.
     signals = [
@@ -420,10 +439,14 @@ def _run(args: argparse.Namespace) -> int:
             print(f"edalens: could not read {args.data}: {error}", file=sys.stderr)
             return 1
     browser = args.mode == "browser"
-    print("Starting EDALens" + (" (browser mode)..." if browser else "..."), flush=True)
+    label = f"EDALens {args.module}" if args.module else "EDALens"
+    print(
+        f"Starting {label}" + (" (browser mode)..." if browser else "..."), flush=True
+    )
     try:
         server = show(
             df,
+            module=args.module,
             mode=args.mode,
             port=args.port,
             open_browser=args.open_browser,
