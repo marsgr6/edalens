@@ -2,15 +2,13 @@
 
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
 
+from edalens import stats as tools
+from edalens.result import EDALensError
 from edalens.utils import fitting, stats
-from edalens.utils.pca import biplot_figure, loadings_figure, pca, scree_figure
 from edalens.utils.data_processing import OperationError, run_operation
-from edalens.utils.ui import plotly_chart, report, start_charts
+from edalens.utils.ui import plotly_chart, report, show_notes, start_charts
 
 MAX_CRAMER_LEVELS = 50  # Categorical columns with more levels are left out of Cramér's V.
 FLAGGED_ROWS_SHOWN = 500
@@ -41,17 +39,9 @@ def _numbers(table: pd.DataFrame) -> dict:
             if pd.api.types.is_float_dtype(table[c])}
 
 
-def _looks_like_id(series: pd.Series) -> bool:
-    """Whole numbers, all different, in steps of 1 once sorted: a row number or an ID."""
-    values = pd.to_numeric(series, errors="coerce").dropna()
-    if len(values) < 3 or not values.is_unique or not np.allclose(values, np.round(values)):
-        return False
-    return bool((np.diff(np.sort(values.to_numpy())) == 1).all())
-
-
 def _measures(df: pd.DataFrame, numeric: list) -> list:
     """Numeric columns that are measurements, not row numbers or IDs (all of them if none is)."""
-    return [c for c in numeric if not _looks_like_id(df[c])] or list(numeric)
+    return stats.measure_columns(df, numeric)
 
 
 def _first_measure(df: pd.DataFrame, numeric: list) -> int:
@@ -62,30 +52,32 @@ def _first_measure(df: pd.DataFrame, numeric: list) -> int:
 def _summary(df: pd.DataFrame) -> None:
     method = st.radio("Outliers counted by", stats.OUTLIER_METHODS, horizontal=True, key="stats_summary_outliers",
                       help="IQR: beyond 1.5 × IQR from the quartiles. Z-score: more than 3 SD from the mean.")
-    table = stats.summary_table(df, method)
+    result = tools.summary(df, outliers="iqr" if method == "IQR" else "zscore")
+    table = result.table("summary")
     st.dataframe(table, hide_index=True, column_config=_numbers(table))
     _table_to_report(table, "Summary statistics", "stats_summary_report",
                      f"{len(df)} rows × {df.shape[1]} columns. Outliers by {method}.")
 
     st.markdown("#### Duplicate rows")
-    duplicates = stats.duplicate_rows(df)
-    extra = int(df.duplicated().sum())
+    extra = result.values["duplicate_rows"]
     if not extra:
         st.success("No duplicate rows.")
         return
-    st.warning(f"{extra} row{'s are' if extra != 1 else ' is'} an exact copy of an earlier row "
-               f"({len(duplicates)} rows involved).")
+    show_notes(result.notes, wording={"duplicates": lambda text: text})
     with st.expander("Show the duplicated rows"):
-        st.dataframe(duplicates.head(FLAGGED_ROWS_SHOWN))
+        st.dataframe(result.table("duplicates").head(FLAGGED_ROWS_SHOWN))
     if st.button("Remove duplicate rows (keep the first copy)"):
         _run({"type": "drop_duplicates"}, f"Removed {extra} duplicate rows.")
         st.rerun()
 
 
-def _result(result: stats.TestResult) -> None:
-    (st.success if result.significant else st.info)(result.sentence())
-    for note in result.notes:
-        st.caption(f"ℹ️ {note}")
+def _verdict(result) -> None:
+    """A test's sentence (green when significant) and its notes."""
+    (st.success if result.values["significant"] else st.info)(result.values["sentence"])
+    show_notes([n for n in result.notes if n.code == "test_note"])
+
+
+PAIRWISE_IDS = dict(zip(stats.PAIRWISE_METHODS, ("tukey", "games-howell", "rank-pairs")))
 
 
 def _compare(df: pd.DataFrame, numeric: list, categorical: list) -> None:
@@ -101,21 +93,40 @@ def _compare(df: pd.DataFrame, numeric: list, categorical: list) -> None:
         test = test_col.radio("Test", stats.GROUP_TESTS, key="stats_test",
                               help="Parametric tests compare means and assume roughly normal data; rank-based "
                                    "tests compare distributions and suit skewed data or outliers.")
+        top = st.container()  # The test's results, drawn once the pairwise options below are known.
+        st.markdown("#### Pairwise comparisons")
+        p_left, p_right = st.columns([2, 1])
+        default = 2 if test == stats.NONPARAMETRIC else 0
+        method = p_left.selectbox("Method", stats.PAIRWISE_METHODS, index=default,
+                                  key=f"stats_pairwise_method_{test}",
+                                  help="Tukey HSD: means, equal variances. Games-Howell: means, no equal-variance "
+                                       "assumption. Mann-Whitney: medians/ranks, Holm-adjusted p-values and "
+                                       "Hodges-Lehmann shifts. All intervals hold together at the chosen level.")
+        confidence = p_right.selectbox("Confidence", CONFIDENCE_LEVELS, index=1, format_func="{:.0%}".format,
+                                       key="stats_pairwise_conf")
         try:
-            result = stats.compare_groups(df, value, group, test)
-        except ValueError as exc:
-            st.warning(str(exc))
+            result = tools.compare(df, value, group, test="parametric" if test == stats.PARAMETRIC else "rank",
+                                   posthoc=PAIRWISE_IDS[method], confidence=confidence)
+        except EDALensError as exc:
+            top.warning(str(exc))
             return
-        _result(result)
-        st.dataframe(result.groups, hide_index=True, column_config=_numbers(result.groups))
-        _table_to_report(result.groups, f"{value} by {group}", "stats_groups_report", result.sentence())
-        fig = px.box(df, x=group, y=value, color=group, points="outliers",
-                     title=f"{value} by {group}: {result.test}, {stats.format_p(result.p_value)}",
-                     color_discrete_sequence=px.colors.qualitative.Set2)
-        fig.update_layout(showlegend=False)
-        plotly_chart(fig)
-        _pairwise(df, value, group, test)
-        _assumptions(df, value, group)
+        with top:
+            _verdict(result)
+            groups = result.table("groups")
+            st.dataframe(groups, hide_index=True, column_config=_numbers(groups))
+            _table_to_report(groups, f"{value} by {group}", "stats_groups_report", result.values["sentence"])
+            plotly_chart(result.figure("groups"))
+        if "pairwise" in result.tables:
+            table = result.table("pairwise")
+            plotly_chart(result.figure("pairwise"))
+            st.caption("If an interval does not contain zero, the two groups differ significantly "
+                       "(orange); each difference is the first group minus the second.")
+            st.dataframe(table, hide_index=True, column_config=_numbers(table))
+            _table_to_report(table, f"Pairwise comparisons of {value} by {group}", "stats_pairwise_report",
+                             f"{method}, {confidence:.0%} simultaneous intervals.")
+        else:
+            show_notes([n for n in result.notes if n.code == "pairwise_failed"])
+        _assumptions(result)
         return
     if len(categorical) < 2:
         st.info("This needs two categorical columns.")
@@ -124,14 +135,23 @@ def _compare(df: pd.DataFrame, numeric: list, categorical: list) -> None:
     a = left.selectbox("First column", categorical, key="stats_chi_a")
     b = right.selectbox("Second column", [c for c in categorical if c != a], key="stats_chi_b")
     try:
-        result, table = stats.chi_square(df, a, b)
-    except ValueError as exc:
+        result = tools.association(df, a, b)
+    except EDALensError as exc:
         st.warning(str(exc))
         return
-    _result(result)
+    _verdict(result)
+    table = result.table("observed")
     st.dataframe(table)
-    _table_to_report(table.reset_index(), f"{a} × {b}", "stats_chi_report", result.sentence())
-    _chi_square_details(df, a, b)
+    _table_to_report(table.reset_index(), f"{a} × {b}", "stats_chi_report", result.values["sentence"])
+    if "fisher" in result.values:
+        odds, p = result.values["fisher"]
+        st.info(f"Fisher's exact test (2 × 2): odds ratio = {odds:.3g}, {stats.format_p(p)} — exact, so "
+                "reliable even with small counts.")
+    plotly_chart(result.figure("residuals"))
+    st.caption("Beyond ±1.96 (dark cells): notably more (red) or fewer (blue) rows than if the two columns "
+               "were unrelated.")
+    with st.expander("Expected counts under independence"):
+        st.dataframe(result.table("expected").round(2))
 
 
 def _correlations(df: pd.DataFrame, numeric: list, categorical: list) -> None:
@@ -142,12 +162,9 @@ def _correlations(df: pd.DataFrame, numeric: list, categorical: list) -> None:
                                  "robust to outliers.")
     columns = right.multiselect("Numeric columns", numeric, default=_measures(df, numeric)[:12], key="stats_corr_columns")
     if len(columns) >= 2:
-        r, p = stats.correlations(df, columns, method)
-        fig = px.imshow(r, text_auto=".2f", zmin=-1, zmax=1, color_continuous_scale="RdBu_r", aspect="auto",
-                        title=f"{method.capitalize()} correlation")
-        plotly_chart(fig)
-        pairs = stats.top_pairs(r, p)
-        pairs["Significant"] = pairs["p-value"] < stats.ALPHA
+        result = tools.correlations(df, columns, method=method)
+        plotly_chart(result.figure("matrix"))
+        pairs = result.table("top_pairs")
         st.markdown("**Strongest pairs**")
         st.dataframe(pairs, hide_index=True, column_config=_numbers(pairs))
         _table_to_report(pairs, f"Strongest {method} correlations", "stats_pairs_report")
@@ -159,9 +176,7 @@ def _correlations(df: pd.DataFrame, numeric: list, categorical: list) -> None:
         st.markdown("**Categorical columns: Cramér's V** (0 = unrelated, 1 = one determines the other)")
         chosen = st.multiselect("Categorical columns", usable, default=usable[:10], key="stats_cramer_columns")
         if len(chosen) >= 2:
-            fig = px.imshow(stats.cramers_v_matrix(df, chosen), text_auto=".2f", zmin=0, zmax=1,
-                            color_continuous_scale="Blues", aspect="auto", title="Cramér's V")
-            plotly_chart(fig)
+            plotly_chart(tools.cramers_v(df, chosen).figure())
 
 
 def _outliers(df: pd.DataFrame, numeric: list) -> None:
@@ -178,18 +193,16 @@ def _outliers(df: pd.DataFrame, numeric: list) -> None:
     columns = st.multiselect("Columns", numeric, default=_measures(df, numeric), key="stats_outlier_columns")
     if not columns:
         return
-    flags = stats.outlier_mask(df, columns, method, threshold)
-    counts = flags.sum().rename("Outliers").to_frame()
-    counts["%"] = (100 * counts["Outliers"] / max(len(df), 1)).round(2)
-    st.dataframe(counts.T)
-    rows = flags.any(axis=1)
-    flagged = int(rows.sum())
+    result = tools.outliers(df, columns, method="iqr" if method == "IQR" else "zscore", threshold=threshold)
+    flags = result.values["mask"]
+    st.dataframe(result.table("counts").T)
+    flagged = result.values["rows_flagged"]
     if not flagged:
         st.success("No outliers with these settings.")
         return
     st.warning(f"{flagged} row{'s have' if flagged != 1 else ' has'} at least one outlier "
                f"({100 * flagged / len(df):.1f}% of the data). Outlying values are highlighted.")
-    shown = df[rows].head(FLAGGED_ROWS_SHOWN)
+    shown = result.table("flagged").head(FLAGGED_ROWS_SHOWN)
     marks = flags.loc[shown.index]
     st.dataframe(shown.style.apply(
         lambda col: ["background-color: rgba(214, 39, 40, 0.25)" if marks.at[i, col.name] else "" for i in col.index]
@@ -203,107 +216,27 @@ def _outliers(df: pd.DataFrame, numeric: list) -> None:
         st.rerun()
 
 
-
 CONFIDENCE_LEVELS = (0.90, 0.95, 0.99)
 
 
-def pairwise_figure(table: pd.DataFrame, value: str, method: str, confidence: float) -> go.Figure:
-    """Forest plot of the pairwise differences with their simultaneous intervals and a zero line."""
-    rows = table.iloc[::-1]  # First comparison on top.
-    colors = np.where(rows["Significant"], "#d95f02", "#1f5f8b")
-    fig = go.Figure(go.Scatter(
-        x=rows["Difference"], y=rows["Comparison"], mode="markers", marker=dict(size=10, color=colors),
-        error_x=dict(type="data", symmetric=False, array=rows["Upper"] - rows["Difference"],
-                     arrayminus=rows["Difference"] - rows["Lower"], color="#555", thickness=1.5, width=8),
-        customdata=np.stack([rows["Lower"], rows["Upper"], rows["p-value (adj.)"]], axis=1),
-        hovertemplate="%{y}<br>Difference %{x:.4g}<br>CI [%{customdata[0]:.4g}, %{customdata[1]:.4g}]"
-                      "<br>adjusted p = %{customdata[2]:.3g}<extra></extra>",
-    ))
-    fig.add_vline(x=0, line=dict(color="#2ca02c", dash="dash"))
-    what = "medians (Hodges-Lehmann shift)" if method == stats.RANK_PAIRS else "means"
-    name = method.split(" (")[0].split(",")[0]
-    fig.update_layout(title=dict(text=f"{name} simultaneous {confidence:.0%} CIs<br><sub>Differences of {what} "
-                                      f"for {value}</sub>"),
-                      height=max(260, 70 * len(rows) + 140), xaxis_title="Difference", showlegend=False)
-    return fig
-
-
-def _pairwise(df: pd.DataFrame, value: str, group: str, test: str) -> None:
-    st.markdown("#### Pairwise comparisons")
-    left, right = st.columns([2, 1])
-    default = 2 if test == stats.NONPARAMETRIC else 0
-    method = left.selectbox("Method", stats.PAIRWISE_METHODS, index=default, key=f"stats_pairwise_method_{test}",
-                            help="Tukey HSD: means, equal variances. Games-Howell: means, no equal-variance "
-                                 "assumption. Mann-Whitney: medians/ranks, Holm-adjusted p-values and "
-                                 "Hodges-Lehmann shifts. All intervals hold together at the chosen level.")
-    confidence = right.selectbox("Confidence", CONFIDENCE_LEVELS, index=1, format_func="{:.0%}".format,
-                                 key="stats_pairwise_conf")
-    try:
-        table = stats.pairwise_comparisons(df, value, group, method, confidence)
-    except ValueError as exc:
-        st.warning(str(exc))
-        return
-    plotly_chart(pairwise_figure(table, value, method, confidence))
-    st.caption("If an interval does not contain zero, the two groups differ significantly "
-               "(orange); each difference is the first group minus the second.")
-    st.dataframe(table, hide_index=True, column_config=_numbers(table))
-    _table_to_report(table, f"Pairwise comparisons of {value} by {group}", "stats_pairwise_report",
-                     f"{method}, {confidence:.0%} simultaneous intervals.")
-
-
-def _assumptions(df: pd.DataFrame, value: str, group: str) -> None:
+def _assumptions(result) -> None:
     with st.expander("🔎 Check the assumptions (normality per group, equal variances)"):
-        try:
-            table, levene, levene_p = stats.assumption_checks(df, value, group)
-        except ValueError as exc:
-            st.info(str(exc))
+        if "assumptions" not in result.tables:
+            show_notes([n for n in result.notes if n.code == "assumptions_failed"])
             return
+        table = result.table("assumptions")
         st.dataframe(table, hide_index=True, column_config=_numbers(table))
+        levene, levene_p = result.values["levene"], result.values["levene_p"]
         if not np.isnan(levene_p):
             same = levene_p >= stats.ALPHA
             (st.info if same else st.warning)(
                 f"Levene's test: W = {levene:.3g}, {stats.format_p(levene_p)} → variances "
                 f"{'look equal' if same else 'differ'}"
                 f"{'' if same else '; prefer Games-Howell or the rank-based method'}.")
-        if not table["Looks normal"].all():
+        if not result.values["all_normal"]:
             st.caption("ℹ️ Some groups do not look normal. With 30+ values per group the mean-based tests are "
                        "still fairly robust; with fewer, or strong skew, prefer the rank-based method.")
-        samples = stats.group_samples(df, value, group, min_size=3)
-        cols = min(4, len(samples))
-        rows = int(np.ceil(len(samples) / cols))
-        fig = make_subplots(rows=rows, cols=cols, subplot_titles=list(samples), horizontal_spacing=0.06,
-                            vertical_spacing=0.12)
-        for i, values in enumerate(samples.values()):
-            theoretical, ordered, slope, intercept = stats.qq_points(values)
-            row, col = i // cols + 1, i % cols + 1
-            fig.add_trace(go.Scatter(x=theoretical, y=ordered, mode="markers", marker=dict(size=5, color="#1f5f8b"),
-                                     showlegend=False), row=row, col=col)
-            ends = np.array([theoretical.min(), theoretical.max()])
-            fig.add_trace(go.Scatter(x=ends, y=slope * ends + intercept, mode="lines",
-                                     line=dict(color="#d95f02", dash="dash"), showlegend=False), row=row, col=col)
-        fig.update_layout(title=f"Normal QQ plots of {value} (points on the line: normal)", height=280 * rows + 80)
-        plotly_chart(fig)
-
-
-def _chi_square_details(df: pd.DataFrame, a: str, b: str) -> None:
-    details = stats.chi_square_details(df, a, b)
-    if "fisher" in details:
-        odds, p = details["fisher"]
-        st.info(f"Fisher's exact test (2 × 2): odds ratio = {odds:.3g}, {stats.format_p(p)} — exact, so "
-                "reliable even with small counts.")
-    residuals = details["residuals"]
-    fig = go.Figure(go.Heatmap(
-        z=residuals.to_numpy(), x=[str(c) for c in residuals.columns], y=[str(r) for r in residuals.index],
-        colorscale="RdBu_r", zmid=0, text=np.round(residuals.to_numpy(), 2), texttemplate="%{text}",
-        colorbar=dict(title="Adj. residual"),
-    ))
-    fig.update_layout(title=f"Adjusted residuals: where {a} and {b} depart from independence",
-                      xaxis_title=b, yaxis_title=a, height=max(320, 45 * len(residuals) + 160))
-    plotly_chart(fig)
-    st.caption("Beyond ±1.96 (dark cells): notably more (red) or fewer (blue) rows than if the two columns "
-               "were unrelated.")
-    with st.expander("Expected counts under independence"):
-        st.dataframe(details["expected"].round(2))
+        plotly_chart(result.figure("qq"))
 
 
 # -- PCA --------------------------------------------------------------------------------
@@ -317,25 +250,9 @@ def _pca(df: pd.DataFrame, numeric: list, categorical: list) -> None:
     standardize = right.checkbox("Standardize", value=True, key="stats_pca_standardize",
                                  help="Scale every column to SD 1 (a correlation-matrix PCA). Leave on unless "
                                       "the columns share one unit and their spread matters.")
-    try:
-        result = pca(df, columns, standardize)
-    except ValueError as exc:
-        st.warning(str(exc))
-        return
-    dropped = len(df) - len(result.scores)
-    if dropped:
-        st.caption(f"{dropped} rows with a missing value in these columns are left out.")
-    plotly_chart(scree_figure(result))
-    variance = result.variance_table()
-    st.dataframe(variance, hide_index=True, column_config=_numbers(variance))
-    keep = int((result.eigenvalues >= 1).sum()) if standardize else int(np.searchsorted(result.cumulative, 0.8) + 1)
-    st.caption(f"{'Eigenvalue ≥ 1 (Kaiser)' if standardize else '80% of the variance'}: keep about "
-               f"{max(keep, 1)} component{'s' if keep != 1 else ''}.")
-    _table_to_report(variance, "PCA: variance explained", "stats_pca_variance_report",
-                     f"{len(columns)} columns, {'standardized' if standardize else 'centred'}.")
-
+    top = st.container()  # Scree plot and variance, drawn once the biplot options below are known.
     st.markdown("#### Biplot")
-    pcs = list(result.scores.columns)
+    pcs = [f"PC{i + 1}" for i in range(max(len(columns), 2))]
     c1, c2, c3 = st.columns(3)
     x = c1.selectbox("X axis", pcs, index=0, key="stats_pca_x")
     y = c2.selectbox("Y axis", pcs, index=1, key="stats_pca_y")
@@ -343,16 +260,31 @@ def _pca(df: pd.DataFrame, numeric: list, categorical: list) -> None:
     p1, p2 = st.columns(2)
     points = p1.checkbox("Show rows (scores)", value=True, key="stats_pca_points")
     arrows = p2.checkbox("Show variables (loadings)", value=True, key="stats_pca_arrows")
-    plotly_chart(biplot_figure(result, x, y, df[color] if color != "None" else None, points, arrows))
+    try:
+        result = tools.pca(df, columns, standardize=standardize, color=None if color == "None" else color,
+                           x=x, y=y, points=points, arrows=arrows)
+    except EDALensError as exc:
+        top.warning(str(exc))
+        return
+    with top:
+        show_notes(result.notes)
+        plotly_chart(result.figure("scree"))
+        variance = result.table("variance")
+        st.dataframe(variance, hide_index=True, column_config=_numbers(variance))
+        keep = result.values["keep"]
+        st.caption(f"{result.values['rule']}: keep about {keep} component{'s' if keep != 1 else ''}.")
+        _table_to_report(variance, "PCA: variance explained", "stats_pca_variance_report",
+                         f"{len(columns)} columns, {'standardized' if standardize else 'centred'}.")
+    plotly_chart(result.figure("biplot"))
     st.caption("Points close together are similar rows. Arrows point where a variable grows; arrows at a small "
                "angle are positively correlated, opposite ones negatively, at right angles unrelated.")
-    plotly_chart(loadings_figure(result, min(6, len(pcs))))
-    loadings = result.correlations().reset_index(names="Variable")
-    _table_to_report(loadings, "PCA: variable–component correlations", "stats_pca_loadings_report")
+    plotly_chart(result.figure("loadings"))
+    _table_to_report(result.table("loadings"), "PCA: variable–component correlations", "stats_pca_loadings_report")
 
     st.markdown("#### Use the components")
+    n_pcs = len(result.table("variance"))
     a, b = st.columns([1, 2], vertical_alignment="bottom")
-    n = a.number_input("Components to add", 1, len(pcs), min(2, len(pcs)), key="stats_pca_n")
+    n = a.number_input("Components to add", 1, n_pcs, min(2, n_pcs), key="stats_pca_n")
     if b.button(f"➕ Add PC1–PC{int(n)} as columns of the data", key="stats_pca_add",
                 help="New numeric columns for every page (scatter, regression...); a step on the Load data page."):
         _run({"type": "pca_scores", "columns": columns, "standardize": standardize, "n_components": int(n)},
@@ -361,6 +293,9 @@ def _pca(df: pd.DataFrame, numeric: list, categorical: list) -> None:
 
 
 # -- Distribution fitting -----------------------------------------------------------------
+METRIC_IDS = {name: key for key, name in tools.METRICS.items()}
+
+
 def _distributions(df: pd.DataFrame, numeric: list, categorical: list) -> None:
     if not numeric:
         st.info("No numeric columns.")
@@ -385,19 +320,14 @@ def _distributions(df: pd.DataFrame, numeric: list, categorical: list) -> None:
                     key=f"stats_fit_kind_{column}", help="Counts (whole numbers 0, 1, 2...) use probability mass "
                                                          "functions; measurements use densities.")
     discrete = kind.startswith("Discrete")
+    binomial_n, fix = None, False
     if discrete:
         names = st.multiselect("Distributions to test", fitting.DISCRETE, default=list(fitting.DEFAULT_DISCRETE),
                                key="stats_fit_discrete")
-        binomial_n = None
         if "Binomial" in names:
             binomial_n = st.number_input("Binomial n (number of trials)", int(values.max()), 10_000,
                                          int(values.max()), key=f"stats_fit_binom_n_{column}",
                                          help="Defaults to the largest value; p is estimated as mean / n.")
-        try:
-            fits, problems = fitting.fit_discrete(values, names, binomial_n)
-        except ValueError as exc:
-            st.warning(str(exc))
-            return
         metric_default = "AIC"
     else:
         names = st.multiselect("Distributions to test", list(fitting.CONTINUOUS),
@@ -405,22 +335,25 @@ def _distributions(df: pd.DataFrame, numeric: list, categorical: list) -> None:
         fix = st.checkbox("Start positive distributions at 0 (fix location)", value=False, key="stats_fit_floc",
                           help="Log-normal, gamma, Weibull... in their usual two-parameter form. Off: a fitted "
                                "shift is allowed, usually a closer fit.")
-        try:
-            with st.spinner("Fitting..."):
-                fits, problems = fitting.fit_continuous(values, names, fix)
-        except ValueError as exc:
-            st.warning(str(exc))
-            return
         metric_default = "KS statistic"
-    for problem in problems:
-        st.caption(f"⚠️ Not fitted — {problem}.")
-    if not fits:
-        st.info("Pick at least one distribution that fits these values.")
-        return
+    problems = st.container()  # "Not fitted" notes, above the ranking.
     metrics = [m for m in fitting.METRICS if not (discrete and m == "KS p-value")
                and not (not discrete and m == "Chi-square p-value")]
     metric = st.selectbox("Rank by", metrics, index=metrics.index(metric_default), key=f"stats_fit_metric_{discrete}")
-    table = fitting.ranking(fits, metric)
+    try:
+        with st.spinner("Fitting..."):
+            result = tools.fit_distribution(values, discrete=discrete, candidates=names, metric=METRIC_IDS[metric],
+                                            binomial_n=binomial_n, fix_loc=fix, label=label)
+    except EDALensError as exc:
+        st.warning(str(exc))
+        return
+    for note in result.notes:
+        if note.code == "not_fitted":
+            problems.caption(f"⚠️ {note.text}")
+    if not result.values["fits"]:
+        st.info("Pick at least one distribution that fits these values.")
+        return
+    table = result.table("ranking")
     st.dataframe(table, hide_index=True, column_config=_numbers(table))
     st.caption(
         "KS D: largest gap between the data's and the model's CDF (smaller is better). MSE: mean squared gap "
@@ -431,11 +364,12 @@ def _distributions(df: pd.DataFrame, numeric: list, categorical: list) -> None:
            "KS p-value above 0.05: not rejected; it is optimistic because the parameters come from the same data."))
     _table_to_report(table, f"Distribution fits for {label}", "stats_fit_report", f"Ranked by {metric}.")
 
-    by_name = {f.name: f for f in fits}
-    ordered = [by_name[n] for n in table["Distribution"]]
+    ordered = result.values["fits"]
+    by_name = {f.name: f for f in ordered}
     shown = st.multiselect("Show in the plots", list(table["Distribution"]), default=list(table["Distribution"][:3]),
                            key="stats_fit_shown")
     shown_fits = [by_name[n] for n in shown]
+    # The plots follow the choices made here, with the tool's own figure builders.
     tabs = st.tabs(["PMF" if discrete else "Histogram + PDF", "CDF vs ECDF", "QQ plot"])
     with tabs[0]:
         plotly_chart(fitting.density_figure(values, shown_fits, label))
@@ -445,16 +379,21 @@ def _distributions(df: pd.DataFrame, numeric: list, categorical: list) -> None:
         qq_name = st.selectbox("Distribution", [f.name for f in ordered], key="stats_fit_qq")
         plotly_chart(fitting.qq_figure(values, by_name[qq_name], label))
 
-    _probability_calculator(values, ordered, discrete, label)
+    _probability_calculator(result, ordered, discrete, label)
 
 
-def _probability_calculator(values: pd.Series, fits: list, discrete: bool, label: str) -> None:
+PROBABILITY_IDS = {label: key for key, label in tools.PROBABILITIES.items()}
+
+
+def _probability_calculator(fitted, fits: list, discrete: bool, label: str) -> None:
+    values = fitted.values["values"]
     st.markdown("#### 🔢 Probability calculator")
     c1, c2 = st.columns(2)
     name = c1.selectbox("Distribution", [f.name for f in fits], key="stats_prob_dist")
     source = c2.radio("Parameters", ["Fitted", "Typed"], horizontal=True, key="stats_prob_source",
                       help="Typed: any parameters, to compute probabilities of a textbook model.")
     fit = next(f for f in fits if f.name == name)
+    typed = None
     if source == "Typed":
         cols = st.columns(len(fit.params))
         typed = {}
@@ -463,35 +402,39 @@ def _probability_calculator(values: pd.Series, fits: list, discrete: bool, label
             typed[param] = col.number_input(param, value=int(val) if integer else float(val),
                                             step=1 if integer else None, format=None if integer else "%.6g",
                                             key=f"stats_prob_param_{label}_{name}_{param}")
-        try:
-            fit = fitting.custom_fit(name, typed, discrete)
-            fit.dist.cdf(0.0)
-        except Exception as exc:
-            st.warning(f"These parameters are not valid for {name}: {exc}")
-            return
     kind = st.radio("Probability", fitting.PROB_KINDS, horizontal=True, key="stats_prob_kind")
-    lo, hi = float(values.min()), float(values.max())
     step = 1.0 if discrete else None
+    a = b = None
+    q = 0.5
     if kind == fitting.PROB_KINDS[3]:
         q = st.slider("q", 0.001, 0.999, 0.5, 0.001, key="stats_prob_q")
-        x = float(fit.dist.ppf(q))
-        st.metric(f"x with P(X ≤ x) = {q:g}", f"{x:.4g}", help=f"Data's {q:.0%} quantile: {values.quantile(q):.4g}")
+    else:
+        a_col, b_col = st.columns(2)
+        a = a_col.number_input("a", value=float(np.floor(values.median())) if discrete else float(values.median()),
+                               step=step, key=f"stats_prob_a_{label}_{discrete}")
+        if kind == fitting.PROB_KINDS[2]:
+            b = b_col.number_input("b", value=float(np.ceil(values.quantile(0.75))) if discrete
+                                   else float(values.quantile(0.75)), step=step, key=f"stats_prob_b_{label}_{discrete}")
+    try:
+        if typed is None:
+            result = tools.probability(fitted, PROBABILITY_IDS[kind], a, b, q=q, name=name)
+        else:
+            result = tools.probability(name, PROBABILITY_IDS[kind], a, b, q=q, params=typed, discrete=discrete,
+                                       data=values, label=label)
+    except EDALensError as exc:
+        st.warning(str(exc))
         return
-    a_col, b_col = st.columns(2)
-    a = a_col.number_input("a", value=float(np.floor(values.median())) if discrete else float(values.median()),
-                           step=step, key=f"stats_prob_a_{label}_{discrete}")
-    b = None
-    if kind == fitting.PROB_KINDS[2]:
-        b = b_col.number_input("b", value=float(np.ceil(values.quantile(0.75))) if discrete
-                               else float(values.quantile(0.75)), step=step, key=f"stats_prob_b_{label}_{discrete}")
-    model = fitting.probability(fit.dist, kind, a, b, discrete)
-    share = fitting.empirical_probability(values, kind, a, b)
+    if kind == fitting.PROB_KINDS[3]:
+        st.metric(f"x with P(X ≤ x) = {q:g}", f"{result.values['x']:.4g}",
+                  help=f"Data's {q:.0%} quantile: {values.quantile(q):.4g}")
+        return
+    model, share = result.values["p"], result.values["empirical"]
     m1, m2 = st.columns(2)
     m1.metric(f"{kind} — model", f"{model:.4f}")
     m2.metric("Share of the data", f"{share:.4f}", delta=f"{share - model:+.4f} vs model", delta_color="off")
-    plotly_chart(fitting.probability_figure(fit, kind, a, b, label, values))
-    if not lo <= a <= hi:
-        st.caption("ℹ️ a is outside the data's range: only the model can say how likely that is.")
+    plotly_chart(result.figure("probability"))
+    show_notes(result.notes)
+
 
 def statistics() -> None:
     start_charts()

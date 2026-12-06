@@ -113,6 +113,8 @@ browser mode:
 | `timeseries` (or `ts`) | The Time Series sections themselves (Load Data, Visualization, Decomposition, Anomalies, … Trend Analysis), then Report |
 | `visualization` (or `viz`) | Load data · Missing Data Imputation · Visualization · Report |
 | `statistics` (or `stats`) | Load data · Missing Data Imputation · Statistics · Report |
+| `viz.<family>` | Visualization with one family's plots: `comparisons`, `distributions`, `relationships`, `time`, `missing` |
+| `viz.<plot>` (or a list, `viz.scatter,regression`) | Visualization with those plots only; one plot has no Plot dropdown |
 
 With data preloaded (`show(df, module="visualization")`, `--data`), the app
 opens straight on the module's page. A `?module=stats` URL parameter overrides
@@ -263,6 +265,42 @@ takes Plotly and matplotlib figures, and `report.save("r.json")` /
 (`mode="browser"`), Build HTML downloads through a plain link and the report
 cannot reach Python; PDF and Publish need the server mode.
 
+### Library: every analysis as a Python function
+
+The analyses behind the pages are plain functions, with no server or Streamlit
+involved. Each takes the data first and returns a `Result`, which holds named
+figures, tables, values and notes. A `Result` displays itself in a notebook and
+offers `to_html()`, `save_html()` and `to_report()`.
+
+```python
+import edalens as eda
+
+r = eda.viz.histogram(df, x="flipper_length_mm", color="species", stat="density")
+r.figure().show()
+
+eda.viz.regression(df, x="bill_length_mm", y="bill_depth_mm", color="species", order=2).table("summary")
+eda.stats.compare(df, value="body_mass_g", group="species").values["sentence"]
+eda.ts.anomalies(daily, date="date", variables=["kwh"], freq="daily", contamination=0.02)
+```
+
+| Module | Functions |
+|---|---|
+| `eda.viz` | `bars`, `boxes`, `catplot`, `histogram`, `density`, `ridges`, `scatter`, `density2d`, `regression`, `pairplot`, `correlation`, `clustermap`, `heatmap`, `lineplot`, `candlestick`, `waterfall`, `missing` |
+| `eda.stats` | `summary`, `compare`, `association`, `correlations`, `cramers_v`, `outliers`, `pca`, `fit_distribution`, `probability` |
+| `eda.ts` | `prepare` (dates, frequency, aggregation, smoothing), then `plot`, `decompose`, `anomalies`, `profiles`, `calendar`, `heatmap_profiles`, `forecast`, `changepoints`, `trend` |
+
+Plots take roles (`x`, `y`, `color`, `facet_col`, `facet_row`, `size`) and
+options named as in the app. `orders={"day": ["Thu", "Fri"]}` sets the order of
+a column's levels, and leaves out any level it does not name. Plots with one
+point per row draw a random sample of 50,000 rows unless you pass `max_rows=None`.
+Under each chart, the app's **🐍 Python code** shows the `eda.viz` call that
+recreates it, and plotly-express code where it has some.
+
+**Notebook controls**: `eda.interact("viz.scatter", df)` builds sliders and
+dropdowns from a tool's options, and the chart follows them. It needs
+`pip install 'edalens[widgets]'` (ipywidgets). `eda.tools.list_tools()` lists
+every tool and its options.
+
 ### Try it with sample data
 
 Example CSVs live in
@@ -301,11 +339,14 @@ edalens/                  The pip package
   notebook.py             edalens.walk(df): the app inside a notebook cell
   browser.py              edalens.walk(df, mode="browser"): the app in the browser via stlite
   colab.py                Google Colab: edalens.run_colab() (installs requirements, opens a localtunnel link)
-  utils/modules.py        Module names (timeseries, visualization, statistics) and their pages
+  utils/modules.py        Module names (timeseries, visualization, statistics, viz.<family|plot>) and their pages
+  viz.py, stats.py, ts.py The analyses as functions returning a Result (no Streamlit)
+  result.py               Result: named figures, tables, values and notes
+  tools.py, widgets.py    The tool registry (options of every analysis) and notebook controls
   views/
     home.py               Data upload & preprocessing
     missing_data.py       Missing-value overview, drop / impute
-    visualization.py      All general-purpose plots (~1.6k lines)
+    visualization.py      The Visualization page: controls that call edalens.viz
     time_series.py        Time series module (~1.2k lines)
     report.py             Report page: saved charts, HTML/PDF export, published links
     about.py              In-app manual and examples

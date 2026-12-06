@@ -49,6 +49,28 @@ def column_kind(series: pd.Series) -> str:
     return "categorical"
 
 
+def numeric_columns(frame: pd.DataFrame) -> list:
+    return [c for c in frame.columns if _numeric(frame[c])]
+
+
+def categorical_columns(frame: pd.DataFrame) -> list:
+    return [c for c in frame.columns if column_kind(frame[c]) in ("categorical", "boolean")]
+
+
+def looks_like_id(series: pd.Series) -> bool:
+    """Whole numbers, all different, in steps of 1 once sorted: a row number or an ID."""
+    values = pd.to_numeric(series, errors="coerce").dropna()
+    if len(values) < 3 or not values.is_unique or not np.allclose(values, np.round(values)):
+        return False
+    return bool((np.diff(np.sort(values.to_numpy())) == 1).all())
+
+
+def measure_columns(frame: pd.DataFrame, numeric: Optional[Sequence[str]] = None) -> list:
+    """Numeric columns that are measurements, not row numbers or IDs (all of them if none is)."""
+    numeric = numeric_columns(frame) if numeric is None else list(numeric)
+    return [c for c in numeric if not looks_like_id(frame[c])] or list(numeric)
+
+
 # -- Summary ----------------------------------------------------------------------
 def outlier_mask(
     frame: pd.DataFrame,

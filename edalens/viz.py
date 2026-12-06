@@ -1,0 +1,3229 @@
+"""Visualization as plain functions: no server, no Streamlit.
+
+>>> import edalens as eda
+>>> eda.viz.bars(df, x="species", y="body_mass_g", agg="mean", error="ci95")
+>>> eda.viz.histogram(df, x="flipper_length_mm", color="species", stat="density", multiple="stack")
+>>> eda.viz.regression(df, x="bill_length_mm", y="bill_depth_mm", color="species", order=2)
+
+Every function takes the data first, then its roles (``x``, ``y``, ``color``,
+``facet_col``, ``facet_row``, ``size``...), then keyword options, and returns a
+:class:`~edalens.result.Result` whose main figure is ``figure("chart")``.
+
+Shared options: ``orders`` ({column: [levels in order]}; levels left out are
+dropped; text columns default to their category order, else calendar or
+sorted order), ``palette`` (a list of colours) and, for point-per-row plots,
+``max_rows`` (a random sample of 50,000 rows by default; None for all) with
+``seed``. ``strict=False`` lets any column take any role (the app's "Risk It All").
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass
+from typing import Callable, Optional, Sequence
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from scipy.stats import gaussian_kde
+
+from edalens.result import EDALensError, Result
+from edalens.utils import stats as core
+from edalens.utils.categories import (
+    PALETTE,
+    add_panel_rugs,
+    default_order,
+    is_text_like,
+    jittered_values,
+    levels,
+    ordered_categories,
+    plain_frame,
+    text_columns,
+)
+from edalens.utils.data_processing import parse_dates
+from edalens.utils.plot_utils import (
+    ADDITIVE_AGGREGATIONS,
+    BAR_AGGREGATIONS,
+    BAR_ERRORS,
+    BAR_SCALES,
+    CANDLE_SOURCES,
+    DATE_GROUPS,
+    FIT_METHODS,
+    HEATMAP_ROW_ORDERS,
+    HEATMAP_SCALINGS,
+    LINE_AGGREGATIONS,
+    LINE_INTERVALS,
+    MARGINAL_KINDS,
+    RAW_VALUES,
+    _rgba,
+    bar_figure,
+    bar_summary,
+    candlestick_figure,
+    date_labels,
+    date_values,
+    facet_levels,
+    facet_panels,
+    facet_regression,
+    fill_steps,
+    group_dates,
+    has_weekend_dates,
+    histogram_bars,
+    histogram_weights,
+    line_summary,
+    line_widths,
+    numeric_heatmap_figure,
+    ohlc_frame,
+    regression_figure,
+    rug_trace,
+    step_histogram_frame,
+    waterfall_figure,
+    waterfall_frame,
+)
+
+__all__ = [
+    "bars",
+    "boxes",
+    "catplot",
+    "histogram",
+    "density",
+    "ridges",
+    "scatter",
+    "density2d",
+    "regression",
+    "pairplot",
+    "correlation",
+    "clustermap",
+    "heatmap",
+    "lineplot",
+    "candlestick",
+    "waterfall",
+    "missing",
+    "PLOTS",
+    "allowed_columns",
+    "check_mapping",
+]
+
+SAMPLE_ROWS = 50_000
+LINEPLOT_ROW_GAP_PX = 110
+GROUP_GAP = 0.3
+CI_STYLES = ("points", "band")  # The app's "Points and error bars", "Line and band".
+DASHES = ("solid", "dash", "dot", "dashdot", "longdash", "longdashdot")
+
+
+# -- Plot specs: which columns each role takes --------------------------------------------
+@dataclass(frozen=True)
+class Role:
+    name: str
+    kinds: tuple  # "numeric", "categorical", "datetime"
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class PlotSpec:
+    name: str  # The app's plot name ("density 1").
+    tool: str  # The function's name ("density").
+    family: str
+    roles: tuple
+    facets: bool
+    sampled: bool
+
+    @property
+    def func(self) -> Callable:
+        return globals()[self.tool]
+
+
+CAT, NUM, DATE = "categorical", "numeric", "datetime"
+
+
+def _spec(name, tool, family, roles, facets, sampled=False):
+    return PlotSpec(name, tool, family, tuple(Role(*r) for r in roles), facets, sampled)
+
+
+PLOTS = {
+    s.name: s
+    for s in (
+        _spec(
+            "bars",
+            "bars",
+            "comparisons",
+            [("x", (CAT, DATE), True), ("y", (NUM,)), ("color", (CAT,))],
+            True,
+        ),
+        _spec(
+            "boxes",
+            "boxes",
+            "comparisons",
+            [("x", (CAT,)), ("y", (NUM,), True), ("color", (CAT,))],
+            True,
+        ),
+        _spec(
+            "lineplot",
+            "lineplot",
+            "time",
+            [("x", (CAT, DATE, NUM), True), ("y", (NUM,), True), ("color", (CAT,))],
+            True,
+        ),
+        _spec(
+            "histogram",
+            "histogram",
+            "distributions",
+            [("x", (NUM,), True), ("color", (CAT,))],
+            True,
+        ),
+        _spec(
+            "density 1",
+            "density",
+            "distributions",
+            [("x", (NUM,), True), ("color", (CAT,))],
+            True,
+        ),
+        _spec(
+            "density 2",
+            "density2d",
+            "relationships",
+            [("x", (NUM,), True), ("y", (NUM,), True), ("color", (CAT,))],
+            True,
+            sampled=True,
+        ),
+        _spec(
+            "scatter",
+            "scatter",
+            "relationships",
+            [
+                ("x", (NUM,), True),
+                ("y", (NUM,), True),
+                ("color", (CAT,)),
+                ("size", (NUM,)),
+            ],
+            True,
+            sampled=True,
+        ),
+        _spec(
+            "catplot",
+            "catplot",
+            "comparisons",
+            [
+                ("x", (CAT,), True),
+                ("y", (NUM,), True),
+                ("color", (CAT,)),
+                ("size", (NUM,)),
+            ],
+            True,
+            sampled=True,
+        ),
+        _spec("missingno", "missing", "missing", [], False),
+        _spec("correlation", "correlation", "relationships", [], False),
+        _spec("clustermap", "clustermap", "relationships", [], False),
+        _spec(
+            "pairplot",
+            "pairplot",
+            "relationships",
+            [("color", (CAT,))],
+            False,
+            sampled=True,
+        ),
+        _spec(
+            "regression",
+            "regression",
+            "relationships",
+            [("x", (NUM,), True), ("y", (NUM,), True), ("color", (CAT,))],
+            True,
+            sampled=True,
+        ),
+        _spec(
+            "heatmap", "heatmap", "relationships", [("x", (CAT,)), ("y", (NUM,))], False
+        ),
+        _spec(
+            "ridges",
+            "ridges",
+            "distributions",
+            [("x", (NUM,)), ("y", (CAT,)), ("color", (CAT,))],
+            False,
+        ),
+        _spec(
+            "candlestick",
+            "candlestick",
+            "time",
+            [("x", (CAT,), True), ("y", (NUM,), True)],
+            False,
+        ),
+        _spec(
+            "waterfall",
+            "waterfall",
+            "time",
+            [("x", (CAT,), True), ("y", (NUM,), True)],
+            False,
+        ),
+    )
+}
+FAMILIES = {
+    "comparisons": ("bars", "boxes", "catplot"),
+    "distributions": ("histogram", "density 1", "ridges", "boxes"),
+    "relationships": (
+        "scatter",
+        "density 2",
+        "regression",
+        "pairplot",
+        "correlation",
+        "clustermap",
+        "heatmap",
+    ),
+    "time": ("lineplot", "candlestick", "waterfall"),
+    "missing": ("missingno",),
+}
+SAMPLED_PLOTS = tuple(n for n, s in PLOTS.items() if s.sampled)
+FACET_PLOTS = tuple(n for n, s in PLOTS.items() if s.facets)
+_X_CATEGORICAL = (
+    "bars",
+    "boxes",
+    "catplot",
+    "lineplot",
+    "heatmap",
+    "waterfall",
+    "candlestick",
+)
+
+
+def plot_name(name: str) -> str:
+    """The app's plot name for a plot or function name ("density" -> "density 1")."""
+    if name in PLOTS:
+        return name
+    found = [n for n, s in PLOTS.items() if s.tool == name]
+    if not found:
+        raise EDALensError(
+            f"Unknown plot {name!r}; choose one of: {', '.join(s.tool for s in PLOTS.values())}."
+        )
+    return found[0]
+
+
+def allowed_columns(
+    plot: str,
+    role: str,
+    frame: pd.DataFrame,
+    numeric: Optional[Sequence] = None,
+    categorical: Optional[Sequence] = None,
+    strict: bool = True,
+) -> list:
+    """Columns ``role`` ("x" or "y") may take in ``plot``, None where the role is optional.
+
+    ``numeric``/``categorical``: the column types (None: inferred). ``strict=False``:
+    every column (the app's "Risk It All").
+    """
+    plot = plot_name(plot)
+    columns = list(frame.columns)
+    numeric = core.numeric_columns(frame) if numeric is None else list(numeric)
+    categorical = (
+        core.categorical_columns(frame) if categorical is None else list(categorical)
+    )
+    if not strict:
+        options = columns[:]
+    elif role == "x":
+        if plot in _X_CATEGORICAL:
+            options = categorical[:] if categorical else columns[:]
+            if plot in (
+                "bars",
+                "lineplot",
+            ):  # Datetime columns too: dates can be grouped by month, year...
+                options += [
+                    c
+                    for c in columns
+                    if pd.api.types.is_datetime64_any_dtype(frame[c])
+                    and c not in options
+                ]
+            if (
+                plot == "lineplot"
+            ):  # And numbers: one point per value, in numeric order.
+                options += [c for c in numeric if c not in options]
+        else:
+            options = numeric[:] if numeric else columns[:]
+    elif plot == "ridges":
+        options = categorical[:] if categorical else columns[:]
+    else:  # Boxes need a numeric Y (the distribution); X is an optional grouping.
+        options = numeric[:] if numeric else columns[:]
+    options = options or columns[:]
+    if role == "x" and plot in ("boxes", "heatmap"):
+        options = [None] + [c for c in options if c is not None]
+    if (
+        role == "y" and plot == "bars"
+    ):  # Y None: count rows per X; a numeric Y: aggregate it.
+        options = [None] + [c for c in options if c is not None]
+    if role == "y" and plot in ("histogram", "density 1"):
+        options = [None]
+    return options
+
+
+def check_mapping(plot: str, frame: pd.DataFrame, strict: bool = True, **roles) -> None:
+    """EDALensError when a role names a missing column, a required role is empty, or (strict)
+    a column of the wrong kind takes a role."""
+    spec = PLOTS[plot_name(plot)]
+    for name, column in roles.items():
+        if column is not None and column not in frame.columns:
+            raise EDALensError(
+                f"No column {column!r} for {name} in the {spec.tool} plot; columns: "
+                f"{', '.join(map(str, frame.columns))}."
+            )
+    for role in spec.roles:
+        column = roles.get(role.name)
+        if column is None:
+            if role.required:
+                raise EDALensError(
+                    f"The {spec.tool} plot needs {role.name} ({' or '.join(role.kinds)} column)."
+                )
+            continue
+        if (
+            strict
+            and role.name in ("x", "y")
+            and column not in allowed_columns(plot, role.name, frame)
+        ):
+            raise EDALensError(
+                f"The {spec.tool} plot takes a {' or '.join(role.kinds)} column for {role.name}; "
+                f"{column!r} is not one (strict=False allows any column)."
+            )
+    if not spec.facets and (roles.get("facet_col") or roles.get("facet_row")):
+        raise EDALensError(f"The {spec.tool} plot does not use facet_col or facet_row.")
+
+
+# -- Shared steps --------------------------------------------------------------------------
+def _frame(data) -> tuple:
+    if not isinstance(data, pd.DataFrame):
+        raise EDALensError(f"Expected a DataFrame, not {type(data).__name__}.")
+    return plain_frame(data)
+
+
+def _resolve_orders(frame, start, columns, orders, sort=True) -> dict:
+    """The order of every text column among ``columns``: the one given, else the default."""
+    resolved = {}
+    for col in dict.fromkeys(c for c in columns if c):
+        if col in frame.columns and is_text_like(frame[col]):
+            given = (orders or {}).get(col)
+            resolved[col] = (
+                list(given)
+                if given is not None
+                else default_order(frame[col], start.get(col), sort)
+            )
+    return resolved
+
+
+def _apply_orders(frame, resolved, skip_empty=False) -> None:
+    for col, order in resolved.items():
+        if skip_empty and not order:
+            continue
+        frame[col] = ordered_categories(frame[col], order)
+
+
+def _sample(frame, max_rows, seed, result) -> pd.DataFrame:
+    if max_rows is not None and len(frame) > max_rows:
+        result.note(
+            "info",
+            f"Showing a random sample of {max_rows:,} of {len(frame):,} rows (max_rows=None for "
+            "every row).",
+            "sampled",
+        )
+        return frame.sample(max_rows, random_state=seed).sort_index()
+    return frame
+
+
+def _choice(name, value, choices: dict):
+    """An option's value: its identifier (a key of ``choices``) or the app's label (a value)."""
+    if value in choices:
+        return choices[value]
+    if value in choices.values():
+        return value
+    key = str(value).strip().lower() if isinstance(value, str) else value
+    if key in choices:
+        return choices[key]
+    raise EDALensError(
+        f"Unknown {name} {value!r}; choose one of: {', '.join(map(str, choices))}."
+    )
+
+
+def _code(tool: str, params: dict, defaults: dict) -> str:
+    """The call that recreates the chart: ``eda.viz.<tool>(df, ...)``, non-default options only."""
+    shown = [
+        f"{k}={v!r}" for k, v in params.items() if k not in defaults or defaults[k] != v
+    ]
+    return (
+        "import pandas as pd\nimport edalens as eda\n\n"
+        'df = pd.read_csv("processed_dataset.csv")  # Load data page → "Download Processed Data as CSV".\n'
+        f"eda.viz.{tool}(df{''.join(', ' + s for s in shown)}).figure().show()\n"
+    )
+
+
+def _result(
+    tool: str, title: str, fig, params: dict, defaults: dict, table=None
+) -> Result:
+    result = Result(f"viz.{tool}", title, params=params)
+    result.figures["chart"] = fig
+    if table is not None:
+        result.tables["summary"] = table
+    result.values["code"] = _code(tool, params, defaults)
+    return result
+
+
+def _defaults(func) -> dict:
+    import inspect
+
+    return {
+        k: p.default
+        for k, p in inspect.signature(func).parameters.items()
+        if p.default is not p.empty
+    }
+
+
+def _palette(palette):
+    return list(palette) if palette else list(PALETTE)
+
+
+DATE_GROUP_IDS = {
+    "as-is": "As is",
+    "week": "Week",
+    "month": "Month",
+    "quarter": "Quarter",
+    "year": "Year",
+}
+BAR_AGG_IDS = {a.lower(): a for a in BAR_AGGREGATIONS}
+BAR_SCALE_IDS = dict(zip(("values", "total", "within_x", "within_color"), BAR_SCALES))
+BAR_ERROR_IDS = dict(zip(("none", "sd", "ci95"), BAR_ERRORS))
+
+
+def _x_dates(values, dayfirst):
+    """Date values of an X column (None when it does not hold dates), read day first or not."""
+    dates = date_values(values)
+    if (
+        dates is not None
+        and not pd.api.types.is_datetime64_any_dtype(values)
+        and not dayfirst
+    ):
+        dates = date_values(values, dayfirst=False)
+    return dates
+
+
+# -- Comparisons ---------------------------------------------------------------------------
+def bars(
+    data,
+    x,
+    y=None,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    kind="bars",
+    agg=None,
+    scale="values",
+    error="none",
+    stacked=False,
+    labels=True,
+    date_group=None,
+    dayfirst=True,
+    orders=None,
+    palette=None,
+    strict=True,
+) -> Result:
+    """Bars of rows counted per ``x`` (``y`` None), or of numeric ``y`` aggregated per ``x``.
+
+    ``kind``: "bars" or "heatmap" (X crossed with ``color``). ``agg``: "sum" (default),
+    "mean", "median", "min", "max" or "count". ``scale``: "values", "total", "within_x"
+    or "within_color" (percentages, for sum and count). ``error``: "none", "sd" or "ci95"
+    (with mean). A date ``x`` is grouped by ``date_group``: "week", "month", "quarter", "year".
+    """
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        kind=kind,
+        agg=agg,
+        scale=scale,
+        error=error,
+        stacked=stacked,
+        labels=labels,
+        date_group=date_group,
+        dayfirst=dayfirst,
+        orders=orders,
+        palette=palette,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "bars",
+        frame,
+        strict,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+    )
+    var_x, var_y, hue = x, y, color
+    if var_y is not None and not pd.api.types.is_numeric_dtype(frame[var_y]):
+        raise EDALensError(
+            f"Bars need a numeric Y to aggregate; '{var_y}' is not numeric. "
+            "Choose a numeric Y, or None to count rows."
+        )
+    tplot = _choice("kind", kind, {"bars": "bars", "heatmap": "heatmap"})
+    aggregation = (
+        "Count" if var_y is None else _choice("agg", agg or "sum", BAR_AGG_IDS)
+    )
+    scale = (
+        _choice("scale", scale, BAR_SCALE_IDS)
+        if aggregation in ADDITIVE_AGGREGATIONS
+        else "Values"
+    )
+    if scale == "Percent within color" and not hue:
+        raise EDALensError("scale='within_color' needs a color.")
+    error = (
+        _choice("error", error, BAR_ERROR_IDS)
+        if aggregation == "Mean" and tplot == "bars"
+        else "None"
+    )
+    stacked = bool(stacked) if (hue and tplot == "bars") else False
+    show_labels = bool(labels) if tplot == "bars" else True
+    PALETTE_ = _palette(palette)
+
+    plot_data = frame.copy()
+    if hue is not None and hue != var_x:
+        plot_data[hue] = plot_data[hue].astype(str)
+    # A date X (datetime column, or text that is all dates) is plotted on a time axis in date
+    # order, optionally grouped by week, month, quarter or year.
+    x_dates = _x_dates(plot_data[var_x], dayfirst)
+    group = None
+    if x_dates is not None:
+        group = _choice("date_group", date_group or "as-is", DATE_GROUP_IDS)
+        plot_data[var_x] = group_dates(x_dates, group)
+    category_orders = _resolve_orders(
+        plot_data,
+        start,
+        [None if x_dates is not None else var_x, hue, facet_col, facet_row],
+        orders,
+    )
+    _apply_orders(plot_data, category_orders)
+
+    percent = scale != "Values"
+    summary = bar_summary(
+        plot_data, var_x, var_y, hue, (facet_col, facet_row), aggregation, scale, error
+    )
+    if summary.empty:
+        raise EDALensError("No rows have values for the chosen X, color and facets.")
+    if percent:
+        value_label = f"{scale} (%)"
+    elif var_y is None:
+        value_label = "Count"
+    else:
+        value_label = f"{aggregation} of {var_y}"
+    what = "Rows" if var_y is None else f"{aggregation} of {var_y}"
+    by_x = f"{var_x} ({group.lower()})" if group and group != "As is" else var_x
+    title = (
+        f"{what} by {by_x}"
+        + (f" and {hue}" if hue and hue != var_x else "")
+        + (f" · {scale}" if percent else "")
+    )
+
+    if tplot == "bars":
+        fig = bar_figure(
+            summary,
+            var_x,
+            value_label,
+            hue=hue,
+            facet_col=facet_col,
+            facet_row=facet_row,
+            category_orders=category_orders,
+            stacked=stacked,
+            show_labels=show_labels,
+            percent=percent,
+            title=title,
+            palette=PALETTE_,
+            date_group=group,
+        )
+    else:
+        if hue is None or hue == var_x:
+            raise EDALensError(
+                "Choose a Color (hue) other than X: the heatmap crosses X with it."
+            )
+        if group:  # Readable row labels in date order.
+            summary = summary.sort_values(var_x)
+            row_labels = date_labels(summary[var_x], group)
+            category_orders[var_x] = list(dict.fromkeys(row_labels))
+            summary[var_x] = row_labels
+        table = summary.pivot_table(
+            index=var_x, columns=hue, values="value", aggfunc="sum", observed=True
+        )
+        for axis_name, var in (("index", var_x), ("columns", hue)):
+            if var in category_orders:
+                keep = [
+                    c for c in category_orders[var] if c in getattr(table, axis_name)
+                ]
+                table = table.reindex(**{axis_name: keep})
+        fig = px.imshow(
+            table,
+            text_auto=".1f" if percent else ".4~g",
+            color_continuous_scale="Viridis",
+            labels=dict(color=value_label),
+            title=title,
+            width=800,
+            height=600,
+            aspect="auto",
+        )
+        fig.update_xaxes(title=hue, type="category")
+        fig.update_yaxes(title=var_x, type="category")
+    result = _result("bars", title, fig, params, _defaults(bars), summary)
+    result.values.update(
+        category_orders=category_orders,
+        value_label=value_label,
+        aggregation=aggregation,
+        scale=scale,
+        error=error,
+        stacked=stacked,
+        date_group=group,
+        x_dates=x_dates is not None,
+    )
+    return result
+
+
+def boxes(
+    data,
+    x=None,
+    y=None,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    kind="box",
+    points=False,
+    interval=None,
+    interval_style=None,
+    orders=None,
+    palette=None,
+    strict=True,
+) -> Result:
+    """Boxes (or violins, ``kind="violin"``) of numeric ``y`` per category of ``x``.
+
+    ``points``: overlay every point. ``interval``: mark each group's mean ± a CI
+    (0.68, 0.95 or 0.99) as "points" with error bars or a "band" joining the
+    categories (default: points with a color or facets, else band). With
+    ``strict=False``, a numeric ``x`` and a categorical ``y`` draw horizontal boxes.
+    """
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        kind=kind,
+        points=points,
+        interval=interval,
+        interval_style=interval_style,
+        orders=orders,
+        palette=palette,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "boxes",
+        frame,
+        False,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+    )
+    data = frame
+    PALETTE_ = _palette(palette)
+    numeric_cols, categorical_cols = (
+        core.numeric_columns(frame),
+        core.categorical_columns(frame),
+    )
+    var_x_used, var_y_used, hue_used = x, y, color
+    facet_col_used, facet_row_used = facet_col, facet_row
+    notes = []
+    x_is_numeric = var_x_used is not None and var_x_used in numeric_cols
+    y_is_numeric = var_y_used is not None and var_y_used in numeric_cols
+    if strict:
+        if not y_is_numeric:
+            raise EDALensError(
+                "Boxplots require a numeric Y variable. Please select a numeric column for Y."
+            )
+        if var_x_used is not None and var_x_used not in categorical_cols:
+            notes.append(
+                f"X variable '{var_x_used}' is not categorical. Treating as no grouping (single box)."
+            )
+            var_x_used = None
+        orientation, num_var, cat_var = "v", var_y_used, var_x_used
+    else:
+        if not (x_is_numeric or y_is_numeric):
+            raise EDALensError("At least one of X or Y must be numeric for a boxplot.")
+        orientation = "h" if (x_is_numeric and not y_is_numeric) else "v"
+        num_var = var_x_used if orientation == "h" else var_y_used
+        cat_var = var_y_used if orientation == "h" else var_x_used
+        if num_var is None or (
+            num_var not in numeric_cols
+            and not pd.api.types.is_numeric_dtype(data[num_var])
+        ):
+            raise EDALensError(
+                "Could not determine a numeric variable for the boxplot distribution."
+            )
+    tplot = _choice("kind", kind, {"box": "boxplot", "violin": "violin"})
+    swarm_points = bool(points)
+    band_interval = interval is not None
+    ci_level_value = float(interval) if band_interval else 0.95
+    # A color equal to X gives each category one box: nothing to place side by side.
+    hue_is_x = bool(hue_used) and hue_used == cat_var
+    grouped = bool(hue_used) and not hue_is_x
+    busy = bool(facet_col_used or facet_row_used or hue_used)
+    if band_interval and cat_var:
+        style = interval_style or ("points" if busy else "band")
+        ci_style = (
+            CI_STYLES[0]
+            if _choice("interval_style", style, {"points": "points", "band": "band"})
+            == "points"
+            else CI_STYLES[1]
+        )
+    else:
+        ci_style = CI_STYLES[0]
+
+    plot_data = data.copy()
+    if hue_used is not None and hue_used in plot_data.columns:
+        plot_data[hue_used] = plot_data[hue_used].astype(str)
+    category_orders = _resolve_orders(
+        plot_data, start, [cat_var, hue_used, facet_col_used, facet_row_used], orders
+    )
+    _apply_orders(plot_data, category_orders)
+    for axis_var in (
+        category_orders
+    ):  # Categories left out of a custom order are left out of the plot.
+        plot_data = plot_data[plot_data[axis_var].notna()]
+
+    point_mode = "all" if swarm_points else False
+    point_kwargs = dict(
+        jitter=0.4, pointpos=0, marker=dict(size=5, opacity=0.5, line=dict(width=0))
+    )
+    if hue_used:
+        groups = levels(plot_data[hue_used])
+        if hue_used in category_orders:
+            groups = [g for g in category_orders[hue_used] if g in groups]
+    elif cat_var:
+        groups = levels(plot_data[cat_var])
+        if cat_var in category_orders:
+            groups = [g for g in category_orders[cat_var] if g in groups]
+    else:
+        groups = [None]
+
+    fig = go.Figure()
+    for i, grp in enumerate(groups):
+        if hue_used:
+            sub = plot_data[plot_data[hue_used] == grp]
+            values = sub[num_var]
+        elif cat_var:
+            sub = plot_data[plot_data[cat_var] == grp]
+            values = sub[num_var]
+        else:
+            sub = plot_data
+            values = sub[num_var]
+        trace_name = str(grp) if grp is not None else num_var
+        color_ = PALETTE_[i % len(PALETTE_)]
+        if orientation == "v":
+            if hue_used and cat_var:
+                tx, ty = sub[cat_var], values
+            elif cat_var:
+                tx, ty = None, values
+            else:
+                tx, ty = [0] * len(values), values
+        else:
+            if hue_used and cat_var:
+                tx, ty = values, sub[cat_var]
+            elif cat_var:
+                tx, ty = values, None
+            else:
+                tx, ty = values, [0] * len(values)
+        common = dict(
+            name=trace_name, marker_color=color_, legendgroup=trace_name, **point_kwargs
+        )
+        if grouped:
+            common.update(
+                offsetgroup=trace_name, alignmentgroup="True"
+            )  # Means align with these.
+        if tx is not None:
+            common["x"] = tx
+        if ty is not None:
+            common["y"] = ty
+        if orientation == "h":
+            common["orientation"] = "h"
+        if tplot == "boxplot":
+            fig.add_trace(go.Box(**common, boxpoints=point_mode))
+        else:
+            fig.add_trace(
+                go.Violin(
+                    **common,
+                    points=point_mode,
+                    box_visible=True,
+                    meanline_visible=True,
+                    spanmode="manual",
+                    span=[values.min(), values.max()],
+                )
+            )
+
+    single_var = cat_var is None
+    faceted = bool(facet_col_used or facet_row_used)
+    SINGLE_SLOT = num_var  # Faceted single boxes sit on this one category.
+
+    def mean_ci_traces(frame_, showlegend=True):
+        """Mean ± CI per category (a line and band) or per group (a marker and error bar)."""
+        from scipy import stats as _stats
+
+        z = _stats.norm.ppf(1 - (1 - ci_level_value) / 2)
+        traces = []
+        if cat_var:
+            cat_order = category_orders.get(
+                cat_var, sorted(plot_data[cat_var].dropna().unique().tolist())
+            )
+            as_points = ci_style == CI_STYLES[0]
+            # Color equal to X: points take each category's color; a line joins all categories.
+            split = grouped or (hue_is_x and as_points)
+            line_groups = levels(plot_data[hue_used]) if split else [None]
+            if split and hue_used in category_orders:
+                line_groups = [g for g in category_orders[hue_used] if g in line_groups]
+            for li, lgrp in enumerate(line_groups):
+                sub_lg = (
+                    frame_[frame_[hue_used] == lgrp] if lgrp is not None else frame_
+                )
+                cats, means, lo, hi = [], [], [], []
+                for cat in cat_order:
+                    vals = sub_lg.loc[sub_lg[cat_var] == cat, num_var].dropna()
+                    if len(vals) < 2:  # No CI: left out, so the band stays one shape.
+                        continue
+                    m, se = vals.mean(), _stats.sem(vals)
+                    cats.append(cat)
+                    means.append(m)
+                    lo.append(m - z * se)
+                    hi.append(m + z * se)
+                if not cats:
+                    continue
+                group_label = str(lgrp) if lgrp is not None else num_var
+                color_ = PALETTE_[li % len(PALETTE_)] if lgrp is not None else "black"
+                group = (
+                    dict(offsetgroup=group_label, alignmentgroup="True")
+                    if grouped
+                    else {}
+                )
+                if as_points:
+                    err = [h - m for h, m in zip(hi, means)]
+                    bar = dict(
+                        type="data", array=err, color=color_, thickness=2, width=6
+                    )
+                    marker = dict(
+                        size=10, color=color_, line=dict(width=1.5, color="white")
+                    )
+                    axes = (
+                        dict(x=cats, y=means, error_y=bar)
+                        if orientation == "v"
+                        else dict(x=means, y=cats, error_x=bar)
+                    )
+                    traces.append(
+                        go.Scatter(
+                            **axes,
+                            mode="markers",
+                            marker=marker,
+                            name=f"{group_label} mean ± CI",
+                            legendgroup=group_label,
+                            showlegend=showlegend,
+                            **group,
+                        )
+                    )
+                    continue
+                if orientation == "v":
+                    xs_line, ys_line, xs_band, ys_band = (
+                        cats,
+                        means,
+                        cats + cats[::-1],
+                        hi + lo[::-1],
+                    )
+                else:
+                    xs_line, ys_line, xs_band, ys_band = (
+                        means,
+                        cats,
+                        hi + lo[::-1],
+                        cats + cats[::-1],
+                    )
+                traces.append(
+                    go.Scatter(
+                        x=xs_band,
+                        y=ys_band,
+                        mode="lines",
+                        fill="toself",
+                        fillcolor=_rgba(color_, 0.15)
+                        if lgrp is not None
+                        else "rgba(0,0,0,0.15)",
+                        line=dict(width=0),
+                        hoverinfo="skip",
+                        showlegend=False,
+                        legendgroup=group_label,
+                        **group,
+                    )
+                )
+                traces.append(
+                    go.Scatter(
+                        x=xs_line,
+                        y=ys_line,
+                        mode="lines+markers",
+                        line=dict(color=color_, width=2),
+                        marker=dict(
+                            size=8, color=color_, line=dict(width=1, color="white")
+                        ),
+                        name=f"{group_label} mean",
+                        legendgroup=group_label,
+                        showlegend=showlegend,
+                        **group,
+                    )
+                )
+            return traces
+        hue_groups = levels(plot_data[hue_used]) if hue_used else [None]
+        if hue_used and hue_used in category_orders:
+            hue_groups = [g for g in category_orders[hue_used] if g in hue_groups]
+        n_groups = len(hue_groups)
+        for hi_, hgrp in enumerate(hue_groups):
+            sub_hg = frame_[frame_[hue_used] == hgrp] if hgrp is not None else frame_
+            vals = sub_hg[num_var].dropna()
+            if len(vals) < 2:
+                continue
+            m, err = vals.mean(), z * _stats.sem(vals)
+            label = str(hgrp) if hgrp is not None else num_var
+            marker = dict(
+                size=12,
+                color="crimson",
+                symbol="circle",
+                line=dict(width=2, color="white"),
+            )
+            bar = dict(type="data", array=[err], color="crimson", thickness=3, width=8)
+            # Faceted (Plotly Express) boxes share one category; offsetgroup lines markers up with them.
+            pos = (
+                SINGLE_SLOT
+                if faceted
+                else (
+                    0
+                    if n_groups == 1
+                    else (hi_ - (n_groups - 1) / 2) * (0.8 / n_groups)
+                )
+            )
+            group = (
+                dict(offsetgroup=label, alignmentgroup="True")
+                if (faceted and hue_used)
+                else {}
+            )
+            if orientation == "v":
+                traces.append(
+                    go.Scatter(
+                        x=[pos],
+                        y=[m],
+                        mode="markers",
+                        marker=marker,
+                        error_y=bar,
+                        name=f"{label} mean",
+                        legendgroup=label,
+                        showlegend=showlegend,
+                        **group,
+                    )
+                )
+            else:
+                traces.append(
+                    go.Scatter(
+                        x=[m],
+                        y=[pos],
+                        mode="markers",
+                        marker=marker,
+                        error_x=bar,
+                        name=f"{label} mean",
+                        legendgroup=label,
+                        showlegend=showlegend,
+                        **group,
+                    )
+                )
+        return traces
+
+    if band_interval and not faceted:
+        for trace in mean_ci_traces(plot_data):
+            fig.add_trace(trace)
+    if band_interval and grouped and (faceted or cat_var):
+        fig.update_layout(
+            scattermode="group",
+            scattergap=GROUP_GAP,
+            boxgap=GROUP_GAP,
+            violingap=GROUP_GAP,
+        )
+    fig.update_layout(
+        width=400 if (single_var and orientation == "v") else 800,
+        height=300 if (single_var and orientation == "h") else 600,
+        boxmode="group" if grouped else "overlay",
+        violinmode="group" if grouped else "overlay",
+    )
+    if single_var:
+        if orientation == "v":
+            fig.update_xaxes(showticklabels=False, title_text="", range=[-0.5, 0.5])
+        else:
+            fig.update_yaxes(showticklabels=False, title_text="", range=[-0.5, 0.5])
+    elif cat_var in category_orders:
+        # With a hue, each trace carries its own categories and Plotly would order the axis by
+        # first appearance; pin it to the custom order.
+        axis = dict(
+            categoryorder="array",
+            categoryarray=[
+                c for c in category_orders[cat_var] if c in levels(plot_data[cat_var])
+            ],
+        )
+        if orientation == "v":
+            fig.update_xaxes(**axis)
+        else:
+            fig.update_yaxes(**axis)
+
+    if faceted:
+        facet_data = plot_data.copy()
+        # Facet panels in a fixed order, so the overlays find their panel (see facet_panels).
+        facet_orders = dict(category_orders)
+        for facet in (facet_col_used, facet_row_used):
+            if facet and facet not in facet_orders:
+                facet_orders[facet] = facet_levels(facet_data, facet)
+        slot = "__edalens_slot__"
+        if single_var:  # One category per panel, so markers can line up with the boxes.
+            facet_data[slot] = SINGLE_SLOT
+        num_axis, cat_axis = ("y", "x") if orientation == "v" else ("x", "y")
+        plot_kwargs = dict(
+            data_frame=facet_data,
+            color_discrete_sequence=PALETTE_,
+            width=800,
+            height=600,
+            category_orders=facet_orders,
+            labels={slot: ""} if single_var else None,
+        )
+        plot_kwargs[num_axis] = num_var
+        plot_kwargs[cat_axis] = slot if single_var else cat_var
+        if hue_used:
+            plot_kwargs["color"] = hue_used
+        if facet_col_used:
+            plot_kwargs["facet_col"] = facet_col_used
+        if facet_row_used:
+            plot_kwargs["facet_row"] = facet_row_used
+        shown = "all" if swarm_points else False
+        fig = (
+            px.box(**plot_kwargs, points=shown)
+            if tplot == "boxplot"
+            else px.violin(**plot_kwargs, box=True, points=shown)
+        )
+        if swarm_points:
+            fig.update_traces(**point_kwargs)
+        if not grouped:
+            # Plotly Express groups the panels' single boxes into slots, which squeezes each box
+            # off its category; overlay keeps them centred.
+            fig.update_layout(boxmode="overlay", violinmode="overlay")
+        if tplot == "violin":
+            for trace in fig.data:
+                ys = trace.y if orientation == "v" else trace.x
+                if ys is not None and len(ys) > 0:
+                    trace.update(spanmode="manual", span=[min(ys), max(ys)])
+        if band_interval:
+            _, _, panels = facet_panels(
+                facet_data, facet_col_used, facet_row_used, facet_orders, bottom_up=True
+            )
+            for i, (row, col, subset, _) in enumerate(panels):
+                for trace in mean_ci_traces(subset, showlegend=i == 0):
+                    fig.add_trace(trace, row=row, col=col)
+            if grouped:
+                fig.update_layout(
+                    scattermode="group",
+                    scattergap=GROUP_GAP,
+                    boxgap=GROUP_GAP,
+                    violingap=GROUP_GAP,
+                )
+
+    title = f"{'Boxplot' if tplot == 'boxplot' else 'Violin plot'} of {num_var}" + (
+        f" by {cat_var}" if cat_var else ""
+    )
+    result = _result("boxes", title, fig, params, _defaults(boxes))
+    for text in notes:
+        result.note("warning", text, "x_not_categorical")
+    result.values.update(
+        category_orders=category_orders, single=single_var, x_used=var_x_used
+    )
+    return result
+
+
+def catplot(
+    data,
+    x,
+    y,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    size=None,
+    kind="strip",
+    marker_size=10,
+    orders=None,
+    palette=None,
+    max_rows=SAMPLE_ROWS,
+    seed=0,
+    strict=True,
+) -> Result:
+    """Every row as a point per category of ``x``: "strip" (Plotly's jitter) or "swarm"
+    (wider jitter); ``size`` scales the points by a numeric column."""
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        size=size,
+        kind=kind,
+        marker_size=marker_size,
+        orders=orders,
+        palette=palette,
+        max_rows=max_rows,
+        seed=seed,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "catplot",
+        frame,
+        strict,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        size=size,
+    )
+    kind = _choice("kind", kind, {"strip": "strip", "swarm": "swarm"})
+    PALETTE_ = _palette(palette)
+    result = Result("viz.catplot", "Catplot", params=params)
+    plot_data = _sample(frame, max_rows, seed, result)
+    var_x, var_y = x, y
+    hue = color if color else "None"
+    col = facet_col if facet_col else "None"
+    row = facet_row if facet_row else "None"
+    size_var = size if size else "None"
+    category_orders = _resolve_orders(
+        plot_data, start, [x, y, color, facet_col, facet_row], orders
+    )
+    category_orders = {k: v for k, v in category_orders.items() if v}
+    _apply_orders(plot_data, category_orders)
+    for v_name in (
+        category_orders
+    ):  # Categories left out of a custom order are left out of the plot.
+        plot_data = plot_data[plot_data[v_name].notna()]
+    sized = size_var != "None" and pd.api.types.is_numeric_dtype(plot_data[size_var])
+    rng = np.random.default_rng(seed)
+
+    if col != "None" or row != "None":
+        col_vals = levels(plot_data[col]) if col != "None" else [None]
+        row_vals = levels(plot_data[row]) if row != "None" else [None]
+        n_cols, n_rows = max(len(col_vals), 1), max(len(row_vals), 1)
+        fig = make_subplots(
+            rows=n_rows,
+            cols=n_cols,
+            subplot_titles=[
+                f"{row}: {r} | {col}: {c}"
+                if row != "None" and col != "None"
+                else f"{col}: {c}"
+                if col != "None"
+                else f"{row}: {r}"
+                if row != "None"
+                else ""
+                for r in row_vals
+                for c in col_vals
+            ],
+            shared_yaxes=True,
+            shared_xaxes=True,
+            horizontal_spacing=0.1,
+            vertical_spacing=0.12,
+        )
+        hue_values = levels(plot_data[hue]) if hue != "None" else [None]
+        color_map = {
+            hv: PALETTE_[idx % len(PALETTE_)] for idx, hv in enumerate(hue_values)
+        }
+        for i_row, row_val in enumerate(row_vals):
+            for i_col, col_val in enumerate(col_vals):
+                row_idx, col_idx = i_row + 1, i_col + 1
+                sub_data = plot_data
+                if row != "None":
+                    sub_data = sub_data[sub_data[row] == row_val]
+                if col != "None":
+                    sub_data = sub_data[sub_data[col] == col_val]
+                if sub_data.empty:
+                    continue
+                for hue_val in hue_values:
+                    subset = (
+                        sub_data
+                        if hue_val is None
+                        else sub_data[sub_data[hue] == hue_val]
+                    )
+                    if subset.empty:
+                        continue
+                    scatter = go.Scatter(
+                        x=subset[var_x],
+                        y=subset[var_y],
+                        mode="markers",
+                        name=str(hue_val) if hue_val else "Points",
+                        marker=dict(
+                            color=color_map[hue_val],
+                            size=subset[size_var] if sized else marker_size,
+                            sizemode="diameter",
+                            sizeref=2.0 * subset[size_var].max() / (15.0**2)
+                            if sized
+                            else None,
+                            sizemin=4 if sized else None,
+                        ),
+                        showlegend=(row_idx == 1 and col_idx == 1),
+                        legendgroup=str(hue_val) if hue_val else None,
+                    )
+                    if kind == "swarm":
+                        scatter.update(
+                            marker=dict(
+                                sizeref=2.0 * subset[size_var].max() / (15.0**2)
+                                if size_var != "None"
+                                else None
+                            )
+                        )
+                        scatter.update(x=jittered_values(subset[var_x], 0.3, rng))
+                    fig.add_trace(scatter, row=row_idx, col=col_idx)
+        fig.update_layout(
+            width=800,
+            height=400 * n_rows,
+            title="Catplot with Faceting",
+            showlegend=True,
+            legend_title=hue if hue != "None" else None,
+        )
+    else:
+        fig = px.strip(
+            plot_data,
+            x=var_x,
+            y=var_y,
+            color=hue if hue != "None" else None,
+            color_discrete_sequence=PALETTE_,
+            category_orders=category_orders,
+            width=800,
+            height=600,
+        )
+        if sized:
+            sizes = plot_data[size_var]
+            fig.update_traces(
+                marker=dict(
+                    size=sizes,
+                    sizemode="diameter",
+                    sizeref=2.0 * max(sizes) / (15.0**2),
+                    sizemin=4,
+                )
+            )
+        else:
+            fig.update_traces(marker=dict(size=marker_size))
+        if kind == "swarm":
+            fig.update_traces(jitter=0.3)
+    result.figures["chart"] = fig
+    result.values.update(
+        code=_code("catplot", params, _defaults(catplot)),
+        category_orders=category_orders,
+    )
+    return result
+
+
+# -- Distributions -------------------------------------------------------------------------
+HISTOGRAM_STATS = ("count", "probability", "percent", "density")
+
+
+def histogram(
+    data,
+    x,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    multiple="layer",
+    stat="count",
+    element="bars",
+    fill=0.3,
+    opacity=None,
+    common_norm=False,
+    cumulative=False,
+    orders=None,
+    palette=None,
+    strict=True,
+) -> Result:
+    """A histogram of numeric ``x``. ``multiple``: "layer", "dodge" or "stack" colors.
+    ``stat``: "count", "probability", "percent" or "density". ``element``: "bars" or
+    "step" outlines (``fill``: their fill opacity). ``opacity``: of the bars (None: 0.6
+    layered, else 1). ``common_norm``: normalize all colors of a panel together."""
+    params = dict(
+        x=x,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        multiple=multiple,
+        stat=stat,
+        element=element,
+        fill=fill,
+        opacity=opacity,
+        common_norm=common_norm,
+        cumulative=cumulative,
+        orders=orders,
+        palette=palette,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "histogram",
+        frame,
+        strict,
+        x=x,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+    )
+    multiple = _choice(
+        "multiple", multiple, {m: m for m in ("layer", "dodge", "stack")}
+    )
+    stat = _choice("stat", stat, {s: s for s in HISTOGRAM_STATS})
+    element = _choice("element", element, {"bars": "bars", "step": "step"})
+    PALETTE_ = _palette(palette)
+    var_x, hue_used = x, color
+    fill_alpha = float(fill) if element == "step" else 0.0
+    bar_opacity = (
+        (opacity if opacity is not None else (0.6 if multiple == "layer" else 1.0))
+        if element == "bars"
+        else 1.0
+    )
+    common_norm = bool(common_norm) and stat != "count" and hue_used is not None
+    plot_data = frame.copy()
+    if hue_used is not None and hue_used in plot_data.columns:
+        plot_data[hue_used] = plot_data[hue_used].astype(str)
+    category_orders = _resolve_orders(
+        plot_data, start, [var_x, hue_used, facet_col, facet_row], orders
+    )
+    _apply_orders(plot_data, category_orders)
+    result = Result("viz.histogram", f"Histogram of {var_x}", params=params)
+    if element == "step":
+        # Outlines on shared bins, in the palette and color order, with facets.
+        steps = step_histogram_frame(
+            plot_data,
+            var_x,
+            hue_used,
+            (facet_col, facet_row),
+            stat=stat,
+            cumulative=cumulative,
+            stacked=multiple == "stack",
+            common_norm=common_norm,
+        )
+        fig = px.line(
+            steps,
+            x=var_x,
+            y="value",
+            color=hue_used,
+            line_shape="hv",
+            facet_col=facet_col,
+            facet_row=facet_row,
+            category_orders=category_orders,
+            color_discrete_sequence=PALETTE_,
+            width=800,
+            height=600,
+            labels={"value": stat.capitalize()},
+            title=f"Step histogram of {var_x}",
+        )
+        fig.update_traces(line_width=2)
+        fill_steps(fig, fill_alpha)
+        if multiple == "dodge":
+            result.note(
+                "note",
+                "Step outlines are drawn on top of each other; dodge applies to bars.",
+                "dodge_steps",
+            )
+    elif common_norm:
+        # Plotly's histnorm normalizes each color alone; weights normalize per panel instead.
+        facets = (facet_col, facet_row)
+        plot_data["_weight"], edges = histogram_weights(
+            plot_data, var_x, facets, stat, cumulative
+        )
+        fig = px.histogram(
+            plot_data,
+            x=var_x,
+            y="_weight",
+            histfunc="sum",
+            color=hue_used,
+            facet_col=facets[0],
+            facet_row=facets[1],
+            cumulative=cumulative,
+            category_orders=category_orders,
+            color_discrete_sequence=PALETTE_,
+            width=800,
+            height=600,
+            labels={"_weight": stat.capitalize()},
+        )
+        if edges is not None:
+            fig.update_traces(
+                xbins=dict(start=edges[0], end=edges[-1], size=edges[1] - edges[0])
+            )
+        fig.for_each_yaxis(
+            lambda axis: axis.update(title_text=stat.capitalize())
+            if axis.title.text
+            else None
+        )
+        histogram_bars(fig, multiple, bar_opacity)
+    else:
+        fig = px.histogram(
+            plot_data,
+            x=var_x,
+            color=hue_used,
+            facet_col=facet_col,
+            facet_row=facet_row,
+            histnorm=stat if stat != "count" else None,
+            cumulative=cumulative,
+            category_orders=category_orders,
+            color_discrete_sequence=PALETTE_,
+            width=800,
+            height=600,
+        )
+        histogram_bars(fig, multiple, bar_opacity)
+    result.figures["chart"] = fig
+    result.values.update(
+        code=_code("histogram", params, _defaults(histogram)),
+        category_orders=category_orders,
+        bar_opacity=bar_opacity,
+        common_norm=common_norm,
+    )
+    return result
+
+
+def density(
+    data,
+    x,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    multiple="layer",
+    common_norm=False,
+    cumulative=False,
+    rug=False,
+    orders=None,
+    palette=None,
+    strict=True,
+) -> Result:
+    """Kernel density curves of numeric ``x`` (per color, in facet panels). ``multiple``:
+    "layer" or "stack". ``common_norm``: each curve's area is its share of the panel.
+    ``rug``: a tick under the curves for each value."""
+    params = dict(
+        x=x,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        multiple=multiple,
+        common_norm=common_norm,
+        cumulative=cumulative,
+        rug=rug,
+        orders=orders,
+        palette=palette,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "density 1",
+        frame,
+        strict,
+        x=x,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+    )
+    multiple = _choice("multiple", multiple, {"layer": "layer", "stack": "stack"})
+    PALETTE_ = _palette(palette)
+    var_x = x
+    hue_var = color if color else "None"
+    facet_col = facet_col if facet_col else "None"
+    facet_row = facet_row if facet_row else "None"
+    common_norm = bool(common_norm) and hue_var != "None"
+    plot_data = frame.copy()
+    category_orders = _resolve_orders(
+        plot_data,
+        start,
+        [c for c in (var_x, hue_var, facet_col, facet_row) if c != "None"],
+        orders,
+    )
+    _apply_orders(plot_data, category_orders)
+
+    facets = []
+    facet_active = (facet_col != "None") or (facet_row != "None")
+    if facet_active:
+        facets = [col for col in [facet_row, facet_col] if col != "None"]
+        filtered_plot_data = plot_data.copy()
+        for facet in facets:
+            if facet in category_orders and category_orders[facet]:
+                filtered_plot_data = filtered_plot_data[
+                    filtered_plot_data[facet].isin(category_orders[facet])
+                ]
+            filtered_plot_data = filtered_plot_data.dropna(subset=[facet])
+        if not filtered_plot_data.empty:
+            facet_combinations = filtered_plot_data[facets].drop_duplicates()
+            for facet in facets:
+                if facet in category_orders:
+                    facet_combinations[facet] = ordered_categories(
+                        facet_combinations[facet], category_orders[facet]
+                    )
+            facet_combinations = facet_combinations.sort_values(by=facets)
+            n_rows = (
+                facet_combinations[facet_row].nunique() if facet_row != "None" else 1
+            )
+            n_cols = (
+                facet_combinations[facet_col].nunique() if facet_col != "None" else 1
+            )
+        else:
+            facet_combinations = pd.DataFrame([{}])
+            n_rows, n_cols, facet_active = 1, 1, False
+    else:
+        n_rows, n_cols = 1, 1
+
+    subplot_titles = []
+    if facet_active and facets:
+        for _, row in facet_combinations.iterrows():
+            title = []
+            if facet_row != "None":
+                title.append(f"{facet_row}: {row[facet_row]}")
+            if facet_col != "None":
+                title.append(f"{facet_col}: {row[facet_col]}")
+            subplot_titles.append(" | ".join(title))
+    if facet_active and subplot_titles:
+        fig = make_subplots(
+            rows=n_rows,
+            cols=n_cols,
+            subplot_titles=subplot_titles,
+            horizontal_spacing=0.08,
+            vertical_spacing=0.1,
+            shared_xaxes=True,
+        )
+    else:
+        fig = make_subplots(
+            rows=1,
+            cols=1,
+            horizontal_spacing=0.08,
+            vertical_spacing=0.1,
+            shared_xaxes=True,
+        )
+        n_rows, n_cols = 1, 1
+    values_x = plot_data[var_x].dropna()
+    if values_x.empty:
+        raise EDALensError(f"{var_x} has no values to draw.")
+    x_range = np.linspace(values_x.min(), values_x.max(), 200)
+    if (
+        facet_active
+        and facets
+        and not facet_combinations.empty
+        and not facet_combinations.equals(pd.DataFrame([{}]))
+    ):
+        facet_groups = [
+            (
+                tuple(row[facets]),
+                filtered_plot_data[
+                    (filtered_plot_data[facets].eq(row[facets]).all(axis=1))
+                    if len(facets) > 1
+                    else (filtered_plot_data[facets[0]] == row[facets[0]])
+                ],
+            )
+            for _, row in facet_combinations.iterrows()
+        ]
+    else:
+        facet_groups = [((), plot_data)]
+
+    rugs = []  # (row, col, values, color, name): drawn under the curves once their height is known.
+    for idx, (facet_vals, group_df) in enumerate(facet_groups):
+        if facet_active and facets:
+            if group_df.empty:
+                continue
+            facet_vals = (
+                list(facet_vals) if isinstance(facet_vals, tuple) else [facet_vals]
+            )
+            row_idx = (
+                list(facet_combinations[facet_row].unique()).index(facet_vals[0]) + 1
+                if facet_row != "None"
+                else 1
+            )
+            col_idx = (
+                list(facet_combinations[facet_col].unique()).index(facet_vals[-1]) + 1
+                if facet_col != "None"
+                else 1
+            )
+        else:
+            row_idx, col_idx = 1, 1
+        hue_values = levels(group_df[hue_var]) if hue_var != "None" else [None]
+        if hue_var != "None" and hue_var in category_orders:
+            hue_values = [v for v in category_orders[hue_var] if v in hue_values]
+        offset = 0
+        for j, hue_val in enumerate(hue_values):
+            subset = (
+                group_df[group_df[hue_var] == hue_val]
+                if hue_var != "None"
+                else group_df
+            )
+            x_data = subset[var_x].dropna()
+            name = f"{hue_val}" if hue_var != "None" else str(var_x)
+            if rug and len(x_data):
+                rugs.append(
+                    (row_idx, col_idx, x_data, PALETTE_[j % len(PALETTE_)], name)
+                )
+            if len(x_data) < 2:
+                continue
+            try:
+                curve = gaussian_kde(x_data)(x_range)
+                if cumulative:
+                    curve = np.cumsum(curve)
+                    curve = curve / curve[-1]
+                if common_norm:  # This color's share of the panel's values.
+                    curve = (
+                        curve
+                        * len(x_data)
+                        / group_df.dropna(subset=[hue_var])[var_x].notna().sum()
+                    )
+                y_values = curve + offset if multiple == "stack" else curve
+                fig.add_trace(
+                    go.Scatter(
+                        x=x_range,
+                        y=y_values,
+                        mode="lines",
+                        fill="tozeroy" if multiple == "stack" else None,
+                        name=name,
+                        line=dict(color=PALETTE_[j % len(PALETTE_)]),
+                        showlegend=(idx == 0),
+                    ),
+                    row=row_idx,
+                    col=col_idx,
+                )
+                if multiple == "stack":
+                    offset += y_values.max()
+            except Exception:  # A constant group has no density.
+                continue
+    if rugs:
+        top = max(
+            (max(t.y) for t in fig.data if t.y is not None and len(t.y)), default=1.0
+        )
+        for row_i, col_i, values, color_, name in rugs:
+            fig.add_trace(
+                rug_trace(values, "x", -0.05 * top, color_, name), row=row_i, col=col_i
+            )
+    fig.update_layout(
+        title=f"Density Plot of {var_x}",
+        width=900,
+        height=300 * max(n_rows, 1),
+        showlegend=True,
+    )
+    result = _result(
+        "density", f"Density Plot of {var_x}", fig, params, _defaults(density)
+    )
+    result.values["category_orders"] = category_orders
+    return result
+
+
+def ridges(
+    data,
+    x=None,
+    y=None,
+    *,
+    color=None,
+    columns=None,
+    row_height=200,
+    by_row_color=False,
+    orders=None,
+    palette=None,
+    strict=True,
+) -> Result:
+    """Ridge lines: density curves of numeric ``x`` per category of ``y`` (one row each,
+    coloured by ``color`` unless ``by_row_color``), or of numeric ``columns`` when there is
+    no ``y`` (or ``y`` has over 100 levels). ``row_height``: pixels per row."""
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        columns=columns,
+        row_height=row_height,
+        by_row_color=by_row_color,
+        orders=orders,
+        palette=palette,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping("ridges", frame, False, x=x, y=y, color=color)
+    PALETTE_ = _palette(palette)
+    plot_data = frame.copy()
+    result = Result("viz.ridges", "Ridge Plot", params=params)
+    var_x, var_y = x, y
+    only_numeric = len(text_columns(plot_data, include_bool=True)) == 0 or var_y is None
+    global_hue_categories = [None]
+    y_values_unique = []
+    hue_param = color
+    if not only_numeric:
+        n_rows = plot_data[var_y].dropna().nunique()
+        if n_rows > 100:
+            result.note(
+                "warning",
+                f"Too many categories in {var_y} ({n_rows}). Plotting numeric columns instead.",
+                "too_many_rows",
+            )
+            only_numeric = True
+        else:
+            if var_x is None:
+                raise EDALensError(
+                    "The ridge plot needs a numeric x to draw per row of y."
+                )
+            hue_param = var_y if by_row_color else color
+            resolved = _resolve_orders(plot_data, start, [var_y], orders)
+            plot_data[var_y] = (
+                ordered_categories(plot_data[var_y], resolved[var_y])
+                if var_y in resolved
+                else plot_data[var_y]
+            )
+            y_values_unique = resolved.get(var_y, levels(plot_data[var_y]))
+            if hue_param and hue_param != var_y and hue_param in plot_data.columns:
+                hue_order = _resolve_orders(plot_data, start, [hue_param], orders).get(
+                    hue_param
+                )
+                if hue_order is not None:
+                    plot_data[hue_param] = ordered_categories(
+                        plot_data[hue_param], hue_order
+                    )
+                    global_hue_categories = hue_order
+                else:
+                    global_hue_categories = levels(plot_data[hue_param])
+    if only_numeric:
+        numeric = plot_data.select_dtypes(include=["number"]).columns.tolist()
+        selected_columns = (
+            numeric if columns is None else [c for c in columns if c in numeric]
+        )
+        n_rows = len(selected_columns)
+        if n_rows == 0:
+            raise EDALensError("Please select at least one numeric variable.")
+        fig = make_subplots(
+            rows=n_rows,
+            cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.04,
+            row_titles=[str(c) for c in selected_columns],
+        )
+        for idx, col in enumerate(selected_columns):
+            x_data = plot_data[col].dropna()
+            if len(x_data) < 2:
+                continue
+            x_values = np.linspace(x_data.min(), x_data.max(), 200)
+            curve = gaussian_kde(x_data)(x_values)
+            fig.add_trace(
+                go.Scatter(
+                    x=x_values,
+                    y=curve / curve.max(),
+                    mode="lines",
+                    fill="tozeroy",
+                    name=col,
+                    line=dict(color=PALETTE_[idx % len(PALETTE_)]),
+                    showlegend=False,
+                ),
+                row=idx + 1,
+                col=1,
+            )
+            fig.update_yaxes(title="Density", row=idx + 1, col=1)
+        fig.update_layout(
+            title="Ridge Plot of Selected Numeric Variables",
+            width=900,
+            height=max(300, n_rows * row_height),
+            showlegend=False,
+        )
+        fig.update_xaxes(title="Value", row=n_rows, col=1)
+    else:
+        n_rows = len(y_values_unique)
+        fig = make_subplots(
+            rows=n_rows,
+            cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.04,
+            row_titles=[str(v) for v in y_values_unique],
+        )
+        x_values = np.linspace(
+            plot_data[var_x].dropna().min(), plot_data[var_x].dropna().max(), 200
+        )
+        for idx, y_val in enumerate(y_values_unique):
+            row_idx = idx + 1
+            subset = plot_data[plot_data[var_y] == y_val]
+            if subset.empty:
+                continue
+            hue_values = (
+                levels(subset[hue_param])
+                if (hue_param and hue_param != var_y and hue_param in subset.columns)
+                else [None]
+            )
+            for hue_val in hue_values:
+                hue_subset = (
+                    subset[subset[hue_param] == hue_val]
+                    if hue_val is not None
+                    else subset
+                )
+                x_data = hue_subset[var_x].dropna()
+                if len(x_data) < 2:
+                    continue
+                curve = gaussian_kde(x_data)(x_values)
+                color_idx = (
+                    global_hue_categories.index(hue_val)
+                    if hue_val in global_hue_categories
+                    else 0
+                )
+                fig.add_trace(
+                    go.Scatter(
+                        x=x_values,
+                        y=curve / curve.max(),
+                        mode="lines",
+                        fill="tozeroy",
+                        name=f"{hue_val}" if hue_val is not None else str(y_val),
+                        line=dict(color=PALETTE_[color_idx % len(PALETTE_)]),
+                        showlegend=(row_idx == 1),
+                    ),
+                    row=row_idx,
+                    col=1,
+                )
+            fig.update_yaxes(title="Density", row=row_idx, col=1)
+        fig.update_layout(
+            title=f"Ridge Plot Faceted by {var_y}",
+            width=900,
+            height=max(300, n_rows * row_height),
+            showlegend=True,
+        )
+        fig.update_xaxes(title=var_x, row=n_rows, col=1)
+    result.figures["chart"] = fig
+    result.values.update(
+        code=_code("ridges", params, _defaults(ridges)), only_numeric=only_numeric
+    )
+    return result
+
+
+# -- Relationships -------------------------------------------------------------------------
+def scatter(
+    data,
+    x,
+    y,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    size=None,
+    style=None,
+    z=None,
+    opacity=0.8,
+    size_max=10,
+    size_scale="none",
+    rug=False,
+    projections=False,
+    orders=None,
+    palette=None,
+    max_rows=SAMPLE_ROWS,
+    seed=0,
+    strict=True,
+) -> Result:
+    """A scatter plot of ``y`` against ``x``: ``color``, ``size`` (numeric) and ``style``
+    (marker symbol) per row, in facet panels; with ``z``, a 3D scatter (``projections``:
+    each point's shadow on the walls). ``size_scale="minmax"`` rescales sizes to 10-50."""
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        size=size,
+        style=style,
+        z=z,
+        opacity=opacity,
+        size_max=size_max,
+        size_scale=size_scale,
+        rug=rug,
+        projections=projections,
+        orders=orders,
+        palette=palette,
+        max_rows=max_rows,
+        seed=seed,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "scatter",
+        frame,
+        strict,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        size=None,
+        z=z,
+        style=style,
+    )
+    size_scale = _choice(
+        "size_scale", size_scale, {"none": "None", "minmax": "Min-Max Normalize"}
+    )
+    PALETTE_ = _palette(palette)
+    result = Result("viz.scatter", f"{y} against {x}", params=params)
+    plot_data = _sample(frame, max_rows, seed, result)
+    category_orders = _resolve_orders(
+        plot_data, start, [color, facet_col, facet_row], orders
+    )
+    category_orders = {k: v for k, v in category_orders.items() if v}
+    _apply_orders(plot_data, category_orders)
+    size_param = None
+    if size is not None:
+        if size not in plot_data.columns or not pd.api.types.is_numeric_dtype(
+            plot_data[size]
+        ):
+            result.note(
+                "warning",
+                f"Size column '{size}' is not numeric. Size parameter will be ignored.",
+                "size_not_numeric",
+            )
+        else:
+            if plot_data[size].isna().any():
+                plot_data = plot_data.dropna(subset=[size])
+            if (plot_data[size] < 0).any():
+                plot_data[size] = plot_data[size].abs()
+            if size_scale == "Min-Max Normalize":
+                low, high = plot_data[size].min(), plot_data[size].max()
+                plot_data["size_for_plot"] = (
+                    10 + 40 * (plot_data[size] - low) / (high - low)
+                    if high > low
+                    else 30
+                )
+                size_param = "size_for_plot"
+            else:
+                size_param = size
+    kwargs = dict(
+        data_frame=plot_data,
+        x=x,
+        y=y,
+        opacity=opacity,
+        color_discrete_sequence=PALETTE_,
+        width=800,
+        height=600,
+        category_orders=category_orders,
+    )
+    if color:
+        kwargs["color"] = color
+    if style:
+        kwargs["symbol"] = style
+    if facet_col:
+        kwargs["facet_col"] = facet_col
+    if facet_row:
+        kwargs["facet_row"] = facet_row
+    kwargs["size"] = (
+        size_param if size_param is not None else np.full(len(plot_data), 1)
+    )
+    kwargs["size_max"] = size_max
+    if z is not None:
+        ignored = [
+            label
+            for label, key in (
+                ("Facet Column", "facet_col"),
+                ("Facet Row", "facet_row"),
+            )
+            if kwargs.pop(key, None)
+        ]
+        if ignored:
+            result.note(
+                "info",
+                f"{' and '.join(ignored)} not available in 3D; showing all data in one plot.",
+                "facets_3d",
+            )
+        kwargs.update(z=z, height=700)
+        fig = px.scatter_3d(**kwargs)
+        if projections:
+            fig.update_traces(
+                projection=dict(
+                    x=dict(show=True, opacity=0.3),
+                    y=dict(show=True, opacity=0.3),
+                    z=dict(show=True, opacity=0.3),
+                )
+            )
+        fig.update_layout(
+            scene=dict(xaxis_title=x, yaxis_title=y, zaxis_title=z),
+            margin=dict(l=0, r=0, t=40, b=0),
+        )
+    else:
+        fig = px.scatter(**kwargs)
+        if rug:
+            add_panel_rugs(
+                fig,
+                plot_data,
+                x,
+                y,
+                color,
+                facet_col,
+                facet_row,
+                category_orders,
+                PALETTE_,
+            )
+    result.figures["chart"] = fig
+    shown = {
+        k: v for k, v in kwargs.items() if k not in ("data_frame", "width", "height")
+    }
+    if not isinstance(shown.get("size"), str):  # No Size column: equal markers.
+        shown.pop("size", None)
+        shown.pop("size_max", None)
+    elif shown["size"] == "size_for_plot":
+        shown["size"] = size
+    result.values.update(
+        code=_code("scatter", params, _defaults(scatter)),
+        category_orders=category_orders,
+        px_kwargs=shown,
+    )
+    return result
+
+
+def density2d(
+    data,
+    x,
+    y,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    kind="hist",
+    counts=False,
+    rug=False,
+    scatter=False,
+    gradient=False,
+    orders=None,
+    palette=None,
+    max_rows=SAMPLE_ROWS,
+    seed=0,
+    strict=True,
+) -> Result:
+    """The joint distribution of ``x`` and ``y``: "hist" (a 2D histogram; ``counts`` instead
+    of density) or "kde" contours per color (``scatter``: the points, faded where sparse;
+    ``gradient``: contours filled as a heatmap). ``rug``: ticks for every value."""
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        kind=kind,
+        counts=counts,
+        rug=rug,
+        scatter=scatter,
+        gradient=gradient,
+        orders=orders,
+        palette=palette,
+        max_rows=max_rows,
+        seed=seed,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "density 2",
+        frame,
+        strict,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+    )
+    kind = _choice("kind", kind, {"hist": "hist", "kde": "kde"})
+    PALETTE_ = _palette(palette)
+    result = Result("viz.density2d", f"Density of {x} and {y}", params=params)
+    plot_data = _sample(frame, max_rows, seed, result)
+    var_x, var_y, hue_var = x, y, color if color else "None"
+    category_orders = _resolve_orders(
+        plot_data, start, [x, y, color, facet_col, facet_row], orders
+    )
+    _apply_orders(plot_data, category_orders)
+    show_scatter = bool(scatter) and kind == "kde"
+    gradient_alpha = bool(gradient) and kind == "kde"
+    if kind == "hist":
+        fig = px.density_heatmap(
+            plot_data,
+            x=var_x,
+            y=var_y,
+            facet_col=facet_col,
+            facet_row=facet_row,
+            # A list, not 'Viridis': px builds the rug's colour from the scale and fails on the name.
+            color_continuous_scale=px.colors.sequential.Viridis,
+            histnorm=None if counts else "probability density",
+            width=800,
+            height=600,
+            category_orders=category_orders,
+        )
+    else:
+        fig = px.density_contour(
+            plot_data,
+            x=var_x,
+            y=var_y,
+            color=color,
+            facet_col=facet_col,
+            facet_row=facet_row,
+            color_discrete_sequence=PALETTE_,
+            width=800,
+            height=600,
+            category_orders=category_orders,
+        )
+        fig.update_layout(coloraxis_showscale=False)
+        if gradient_alpha:
+            for trace in fig.data:
+                if hasattr(trace, "contours"):
+                    trace.update(
+                        contours=dict(coloring="heatmap"),
+                        showscale=False,
+                        showlegend=False,
+                    )
+        if show_scatter:
+            sub_scatter = plot_data.dropna(subset=[var_x, var_y])
+            if not sub_scatter.empty:
+                scatter_fig = px.scatter(
+                    sub_scatter,
+                    x=var_x,
+                    y=var_y,
+                    color=color,
+                    facet_col=facet_col,
+                    facet_row=facet_row,
+                    color_discrete_sequence=PALETTE_,
+                    category_orders=category_orders,
+                )
+                existing = {trace.name for trace in fig.data}
+                for trace in scatter_fig.data:
+                    if "x" in trace and trace.x is not None and len(trace.x) > 2:
+                        coords = np.vstack(
+                            [
+                                np.array(trace.x, dtype=float),
+                                np.array(trace.y, dtype=float),
+                            ]
+                        )
+                        try:
+                            point_density = gaussian_kde(coords)(coords)
+                            alpha = 0.15 + 0.7 * (
+                                point_density - point_density.min()
+                            ) / (point_density.max() - point_density.min() + 1e-9)
+                        except Exception:  # Points on a line have no 2D density.
+                            alpha = 0.5
+                        show_legend = trace.name not in existing
+                        existing.add(trace.name)
+                        trace.update(
+                            marker=dict(size=4, opacity=alpha), showlegend=show_legend
+                        )
+                    fig.add_trace(trace)
+    if rug:
+        add_panel_rugs(
+            fig,
+            plot_data,
+            var_x,
+            var_y,
+            None if kind == "hist" else hue_var,
+            facet_col,
+            facet_row,
+            category_orders,
+            PALETTE_,
+        )
+    result.figures["chart"] = fig
+    result.values.update(
+        code=_code("density2d", params, _defaults(density2d)),
+        category_orders=category_orders,
+    )
+    return result
+
+
+FIT_METHOD_IDS = {m.lower(): m for m in FIT_METHODS}
+MARGINAL_IDS = {m: m for m in MARGINAL_KINDS}
+
+
+def regression(
+    data,
+    x,
+    y,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    methods=("polynomial",),
+    order=1,
+    ci=0.95,
+    lowess_frac=0.66,
+    rug=False,
+    marginal_x=None,
+    marginal_y="same",
+    per_color=True,
+    orders=None,
+    palette=None,
+    max_rows=SAMPLE_ROWS,
+    seed=0,
+    strict=True,
+) -> Result:
+    """``y`` against ``x`` with fitted lines: "polynomial" (OLS of ``order`` 1-3 with a
+    ``ci`` band) and/or "lowess" (``lowess_frac``: the smoothing span). ``per_color``: a fit
+    per color. Without facets, marginal plots ("rug", "histogram", "box", "violin";
+    ``marginal_y="same"`` copies ``marginal_x``); with facets, ``rug`` ticks in each panel.
+    The OLS results of each panel and color are ``table("summary")``."""
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        methods=methods,
+        order=order,
+        ci=ci,
+        lowess_frac=lowess_frac,
+        rug=rug,
+        marginal_x=marginal_x,
+        marginal_y=marginal_y,
+        per_color=per_color,
+        orders=orders,
+        palette=palette,
+        max_rows=max_rows,
+        seed=seed,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "regression",
+        frame,
+        strict,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+    )
+    methods = [
+        _choice("method", m, FIT_METHOD_IDS)
+        for m in ([methods] if isinstance(methods, str) else methods)
+    ]
+    ci_level = ci * 100 if ci <= 1 else ci
+    PALETTE_ = _palette(palette)
+    faceted = bool(facet_col or facet_row)
+    if faceted:
+        marginal_x = marginal_y = None
+    else:
+        marginal_x = (
+            None
+            if marginal_x in (None, "none", "None")
+            else _choice("marginal_x", marginal_x, MARGINAL_IDS)
+        )
+        marginal_y = (
+            marginal_x
+            if marginal_y == "same"
+            else (
+                None
+                if marginal_y in (None, "none", "None")
+                else _choice("marginal_y", marginal_y, MARGINAL_IDS)
+            )
+        )
+    result = Result("viz.regression", f"Regression of {y} on {x}", params=params)
+    reg_data = _sample(frame, max_rows, seed, result)
+    reg_orders = _resolve_orders(reg_data, start, [color, facet_col, facet_row], orders)
+    _apply_orders(reg_data, reg_orders)
+    for name in reg_orders:  # Values left out of a custom order are left out.
+        reg_data = reg_data[reg_data[name].notna()]
+    fit_hue = color if per_color and color else None
+    try:
+        if faceted:
+            fig, table = facet_regression(
+                reg_data,
+                x,
+                y,
+                hue=fit_hue,
+                facet_col=facet_col,
+                facet_row=facet_row,
+                methods=methods,
+                order=order,
+                ci_level=ci_level,
+                lowess_frac=lowess_frac,
+                palette=PALETTE_,
+                category_orders=reg_orders,
+                rug=bool(rug),
+            )
+        else:
+            fig = regression_figure(
+                reg_data,
+                x,
+                y,
+                hue=fit_hue,
+                methods=methods,
+                order=order,
+                ci_level=ci_level,
+                lowess_frac=lowess_frac,
+                marginal_x=marginal_x,
+                marginal_y=marginal_y,
+                palette=PALETTE_,
+            )
+            _, table = facet_regression(
+                reg_data,
+                x,
+                y,
+                hue=fit_hue,
+                methods=["Polynomial"],
+                order=order,
+                category_orders=reg_orders,
+            )
+    except ValueError as exc:
+        raise EDALensError(str(exc)) from exc
+    result.figures["chart"] = fig
+    result.tables["summary"] = table
+    result.values.update(
+        code=_code("regression", params, _defaults(regression)),
+        category_orders=reg_orders,
+    )
+    return result
+
+
+def _numeric_matrix(frame, columns=None) -> pd.DataFrame:
+    """Numeric columns (``columns`` among them), constant ones dropped."""
+    frame = frame.drop(frame.columns[frame.nunique() == 1], axis=1)
+    numeric = frame.select_dtypes(include=np.number)
+    if columns is not None:
+        numeric = numeric[[c for c in columns if c in numeric.columns]]
+    if numeric.shape[1] < 2:
+        raise EDALensError("Needs at least two numeric columns that are not constant.")
+    return numeric
+
+
+def pairplot(
+    data,
+    *,
+    color=None,
+    columns=None,
+    orders=None,
+    palette=None,
+    max_rows=SAMPLE_ROWS,
+    seed=0,
+    strict=True,
+) -> Result:
+    """Every numeric column (or ``columns``) against every other: scatter plots off the
+    diagonal, density curves (scaled to peak 1) on it, per ``color``."""
+    params = dict(
+        color=color,
+        columns=columns,
+        orders=orders,
+        palette=palette,
+        max_rows=max_rows,
+        seed=seed,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping("pairplot", frame, strict, color=color)
+    PALETTE = _palette(palette)
+    result = Result("viz.pairplot", "Pairplot", params=params)
+    data = _sample(frame, max_rows, seed, result)
+    numeric_cols_list = list(data.select_dtypes(include="number").columns)
+    if columns is not None:
+        numeric_cols_list = [c for c in columns if c in numeric_cols_list]
+    if not numeric_cols_list:
+        raise EDALensError("No numeric columns available for pairplot.")
+    hue_var = color
+    if hue_var is not None:
+        given = (orders or {}).get(hue_var)
+        hue_levels = (
+            list(given) if given is not None else list(data[hue_var].dropna().unique())
+        )
+    n_cols = len(numeric_cols_list)
+    fig = make_subplots(
+        rows=n_cols,
+        cols=n_cols,
+        row_titles=numeric_cols_list,
+        column_titles=numeric_cols_list,
+        vertical_spacing=0.05,
+        horizontal_spacing=0.05,
+        shared_xaxes=False,
+        shared_yaxes=False,
+    )
+    for i in range(n_cols):
+        col_i = numeric_cols_list[i]
+        for j in range(n_cols):
+            col_j = numeric_cols_list[j]
+            if i == j:
+                groups = (
+                    [(None, data[col_i].dropna())]
+                    if hue_var is None
+                    else [
+                        (h, data[data[hue_var] == h][col_i].dropna())
+                        for h in hue_levels
+                    ]
+                )
+                for k, (hue_val, subset) in enumerate(groups):
+                    if len(subset) < 2:
+                        continue
+                    try:
+                        x_values = np.linspace(min(subset), max(subset), 100)
+                        curve = gaussian_kde(subset)(x_values)
+                    except Exception:  # A constant group has no density.
+                        continue
+                    fig.add_trace(
+                        go.Scatter(
+                            x=x_values,
+                            y=curve / curve.max(),
+                            mode="lines",
+                            name=col_i if hue_var is None else str(hue_val),
+                            line=dict(color=PALETTE[k % len(PALETTE)]),
+                            showlegend=(i == 0 and j == 0),
+                        ),
+                        row=i + 1,
+                        col=j + 1,
+                    )
+            else:
+                groups = (
+                    [(None, data[[col_j, col_i]].dropna())]
+                    if hue_var is None
+                    else [
+                        (h, data[data[hue_var] == h][[col_j, col_i]].dropna())
+                        for h in hue_levels
+                    ]
+                )
+                for k, (hue_val, subset) in enumerate(groups):
+                    if subset.empty:
+                        continue
+                    fig.add_trace(
+                        go.Scatter(
+                            x=subset[col_j],
+                            y=subset[col_i],
+                            mode="markers",
+                            marker=dict(color=PALETTE[k % len(PALETTE)], size=5),
+                            name="Data" if hue_var is None else str(hue_val),
+                            showlegend=False,
+                        ),
+                        row=i + 1,
+                        col=j + 1,
+                    )
+    fig.update_layout(
+        title="Pairplot (KDE Diagonals, Scatter Off-Diagonals)",
+        width=800,
+        height=800,
+        showlegend=True,
+    )
+    for i in range(n_cols):
+        for j in range(n_cols):
+            x_data = data[numeric_cols_list[j]].dropna()
+            y_data = data[numeric_cols_list[i]].dropna()
+            x_range = [min(x_data), max(x_data)] if not x_data.empty else [0, 1]
+            y_range = (
+                [0, 1.2]
+                if i == j
+                else [min(y_data), max(y_data)]
+                if not y_data.empty
+                else [0, 1]
+            )
+            x_margin = (x_range[1] - x_range[0]) * 0.05
+            y_margin = (y_range[1] - y_range[0]) * 0.05 if i != j else 0.1
+            fig.update_xaxes(
+                range=[x_range[0] - x_margin, x_range[1] + x_margin],
+                row=i + 1,
+                col=j + 1,
+            )
+            fig.update_yaxes(
+                range=[y_range[0] - y_margin, y_range[1] + y_margin],
+                row=i + 1,
+                col=j + 1,
+            )
+    result.figures["chart"] = fig
+    result.values["code"] = _code("pairplot", params, _defaults(pairplot))
+    return result
+
+
+CORRELATION_METHODS = ("pearson", "spearman", "kendall")
+LINKAGE_METHODS = ("average", "complete", "single", "ward")
+
+
+def correlation(
+    data, *, columns=None, method="pearson", colorscale="Viridis"
+) -> Result:
+    """The correlation matrix of the numeric columns (or ``columns``), constant ones dropped.
+    ``method``: "pearson", "spearman" or "kendall". The matrix is ``table("summary")``."""
+    params = dict(columns=columns, method=method, colorscale=colorscale)
+    frame, _ = _frame(data)
+    method = _choice("method", method, {m: m for m in CORRELATION_METHODS})
+    corr_matrix = _numeric_matrix(frame, columns).corr(method=method)
+    fig = px.imshow(
+        corr_matrix,
+        text_auto=True,
+        color_continuous_scale=colorscale,
+        title="Correlation Matrix",
+        width=800,
+        height=600,
+    )
+    return _result(
+        "correlation",
+        "Correlation Matrix",
+        fig,
+        params,
+        _defaults(correlation),
+        corr_matrix,
+    )
+
+
+def clustermap(
+    data, *, columns=None, method="pearson", linkage="average", colorscale="Viridis"
+) -> Result:
+    """The correlation matrix with similar columns next to each other (hierarchical
+    clustering; ``linkage``: "average", "complete", "single" or "ward"). The reordered
+    matrix is ``table("summary")``."""
+    from scipy.cluster import hierarchy
+
+    params = dict(
+        columns=columns, method=method, linkage=linkage, colorscale=colorscale
+    )
+    frame, _ = _frame(data)
+    method = _choice("method", method, {m: m for m in CORRELATION_METHODS})
+    linkage = _choice("linkage", linkage, {m: m for m in LINKAGE_METHODS})
+    corr_matrix = _numeric_matrix(frame, columns).dropna().corr(method=method)
+    if corr_matrix.isna().any().any():
+        raise EDALensError("Some correlations are undefined (too few complete rows).")
+    row_order = hierarchy.leaves_list(hierarchy.linkage(corr_matrix, method=linkage))
+    col_order = hierarchy.leaves_list(hierarchy.linkage(corr_matrix.T, method=linkage))
+    corr_matrix = corr_matrix.iloc[row_order, col_order]
+    labels = corr_matrix.columns
+    fig = go.Figure(
+        go.Heatmap(
+            z=corr_matrix.values,
+            x=labels,
+            y=labels,
+            colorscale=colorscale,
+            showscale=True,
+            text=corr_matrix.values.round(2),
+            texttemplate="%{text}",
+            textfont={"size": 10},
+        )
+    )
+    fig.update_layout(
+        title="Clustermap with Clustering",
+        width=800,
+        height=800,
+        xaxis=dict(side="top", showticklabels=True),
+        yaxis=dict(showticklabels=True),
+        showlegend=False,
+    )
+    return _result(
+        "clustermap",
+        "Clustermap with Clustering",
+        fig,
+        params,
+        _defaults(clustermap),
+        corr_matrix,
+    )
+
+
+# -- Missing values ------------------------------------------------------------------------
+MISSING_KINDS = ("matrix", "bars", "heatmap", "dendrogram")
+
+
+def _missingness_order(data, what):
+    from scipy.cluster.hierarchy import leaves_list, linkage as linkage_
+    from scipy.spatial.distance import squareform
+
+    mapped_data = data.notnull().astype(int)
+    mapped_data = mapped_data[mapped_data.columns[mapped_data.nunique() > 1]]
+    if mapped_data.shape[1] < 2:
+        raise EDALensError(f"Not enough variables with missing data to plot a {what}.")
+    corr_matrix = mapped_data.corr()
+    corr_matrix = (corr_matrix + corr_matrix.T) / 2
+    distance_matrix = 1 - corr_matrix
+    np.fill_diagonal(distance_matrix.values, 0)
+    linkage_matrix = linkage_(
+        squareform(distance_matrix.values, checks=False), method="ward"
+    )
+    ordered_columns = corr_matrix.columns[leaves_list(linkage_matrix)]
+    return (
+        mapped_data,
+        linkage_matrix,
+        ordered_columns,
+        corr_matrix.loc[ordered_columns, ordered_columns],
+    )
+
+
+def missing(data, *, kind="matrix", hide_complete=False) -> Result:
+    """Where values are missing. ``kind``: "matrix" (present/missing per row and column),
+    "bars" (non-missing count per column; ``hide_complete`` leaves out full columns),
+    "heatmap" (how missingness correlates between columns, clustered) or "dendrogram".
+    The count of missing values per column is ``table("summary")``."""
+    params = dict(kind=kind, hide_complete=hide_complete)
+    data, _ = _frame(data)
+    kind = _choice("kind", kind, {k: k for k in MISSING_KINDS})
+    table = pd.DataFrame(
+        {"missing": data.isna().sum(), "percent": data.isna().mean() * 100}
+    )
+    if kind == "matrix":
+        mapped_data = (~data.isna()).astype(int)
+        fig = px.imshow(
+            mapped_data.values,
+            labels=dict(x="Columns", y="Rows", color="Present"),
+            x=mapped_data.columns,
+            y=mapped_data.index,
+            color_continuous_scale="viridis",
+            range_color=[0, 1],
+            aspect="auto",
+            width=1000,
+            height=600,
+        )
+        title = "Missing Data Matrix (1 = Present, 0 = Missing)"
+        fig.update_layout(title=title)
+    elif kind == "bars":
+        mapped_data = data.notnull().astype(int)
+        counts = mapped_data.sum(axis=0)
+        if hide_complete:
+            counts = counts[counts < mapped_data.shape[0]]
+        if counts.empty:
+            raise EDALensError("No variables with missing data to plot.")
+        counts = counts.sort_values(ascending=False)
+        df_missing = pd.DataFrame(
+            {"Variable": counts.index, "NonMissingCount": counts.values}
+        )
+        title = "Non-Missing Data Count per Variable"
+        fig = px.bar(
+            df_missing,
+            x="Variable",
+            y="NonMissingCount",
+            color="NonMissingCount",
+            color_continuous_scale="Viridis",
+            text="NonMissingCount",
+            title=title,
+            width=800,
+            height=600,
+        )
+        fig.update_traces(textposition="outside")
+        fig.update_layout(
+            xaxis_title="Variables",
+            yaxis_title="Count of Non-Missing Values",
+            margin=dict(l=80, r=20, t=50, b=150),
+            xaxis_tickangle=45,
+        )
+    elif kind == "heatmap":
+        _, _, _, sorted_corr = _missingness_order(data, "heatmap")
+        masked = sorted_corr.copy()
+        masked.values[np.triu_indices_from(masked, 1)] = np.nan
+        title = "Lower Triangular Missingness Correlation Clustermap"
+        fig = px.imshow(
+            masked,
+            text_auto=".2f",
+            color_continuous_scale="Viridis",
+            zmin=0,
+            zmax=1,
+            title=title,
+            width=800,
+            height=800,
+        )
+        fig.update_layout(
+            xaxis_title="Variables",
+            yaxis_title="Variables",
+            xaxis_side="bottom",
+            yaxis_autorange="reversed",
+        )
+    else:
+        import plotly.figure_factory as ff
+
+        mapped_data, linkage_matrix, ordered_columns, sorted_corr = _missingness_order(
+            data, "dendrogram"
+        )
+        dendro = ff.create_dendrogram(
+            mapped_data.T.values,
+            orientation="right",
+            labels=list(mapped_data.columns),
+            linkagefun=lambda _: linkage_matrix,
+            color_threshold=None,
+        )
+        fig = go.Figure()
+        for trace in dendro["data"]:
+            fig.add_trace(trace)
+        for trace in fig["data"]:
+            if trace["xaxis"] == "x2":
+                trace["xaxis"] = "x1"
+            if trace["yaxis"] == "y2":
+                trace["yaxis"] = "y1"
+        fig.add_trace(
+            go.Heatmap(
+                z=sorted_corr.values,
+                x=ordered_columns,
+                y=ordered_columns,
+                colorscale="Viridis",
+                colorbar=dict(title="Missingness Corr"),
+                zmin=0,
+                zmax=1,
+            )
+        )
+        title = "Missingness Dendrogram"
+        fig.update_layout(
+            width=1000,
+            height=1000,
+            showlegend=False,
+            xaxis=dict(
+                domain=[0.3, 1],
+                tickmode="array",
+                tickvals=list(range(len(ordered_columns))),
+                ticktext=ordered_columns,
+                tickangle=45,
+            ),
+            yaxis=dict(
+                domain=[0, 0.7],
+                tickmode="array",
+                tickvals=list(range(len(ordered_columns))),
+                ticktext=ordered_columns[::-1],
+                autorange="reversed",
+            ),
+            xaxis2=dict(domain=[0, 0.2]),
+            yaxis2=dict(domain=[0.7, 1]),
+            margin=dict(l=100, t=50, b=100),
+        )
+    return _result("missing", title, fig, params, _defaults(missing), table)
+
+
+# -- Heatmap -------------------------------------------------------------------------------
+HEATMAP_SCALING_IDS = dict(zip(("none", "zscore", "minmax"), HEATMAP_SCALINGS))
+HEATMAP_ROW_ORDER_IDS = dict(zip(("original", "sort", "cluster"), HEATMAP_ROW_ORDERS))
+
+
+def heatmap(
+    data,
+    x=None,
+    y=None,
+    *,
+    columns=None,
+    scaling="zscore",
+    row_order="original",
+    sort_by=None,
+    descending=False,
+    cluster_columns=False,
+    variables_on="y",
+    colorscale="Viridis",
+    orders=None,
+    strict=True,
+) -> Result:
+    """Without ``x``: every observation's values of the numeric ``columns`` as colours
+    (``scaling`` "none", "zscore" or "minmax" per column; ``row_order`` "original",
+    "sort" by ``sort_by`` or "cluster"; ``variables_on`` "y" or "x"). With a categorical
+    ``x``: numeric ``y`` per category (rows) and observation (columns)."""
+    params = dict(
+        x=x,
+        y=y,
+        columns=columns,
+        scaling=scaling,
+        row_order=row_order,
+        sort_by=sort_by,
+        descending=descending,
+        cluster_columns=cluster_columns,
+        variables_on=variables_on,
+        colorscale=colorscale,
+        orders=orders,
+        strict=strict,
+    )
+    plot_data, start = _frame(data)
+    check_mapping("heatmap", plot_data, strict, x=x, y=y)
+    cat_var, num_var = x, y
+    if cat_var is None:
+        scaling_ = _choice("scaling", scaling, HEATMAP_SCALING_IDS)
+        order_ = _choice("row_order", row_order, HEATMAP_ROW_ORDER_IDS)
+        if order_ == "Sort by column" and sort_by is None:
+            raise EDALensError("row_order='sort' needs sort_by (a column).")
+        numeric = [c for c in core.numeric_columns(plot_data) if c in plot_data.columns]
+        try:
+            fig = numeric_heatmap_figure(
+                plot_data,
+                columns=numeric if columns is None else list(columns),
+                scaling=scaling_,
+                row_order=order_,
+                sort_by=sort_by,
+                descending=descending,
+                cluster_columns=cluster_columns,
+                variables_on=_choice(
+                    "variables_on", variables_on, {"y": "y", "x": "x"}
+                ),
+                colorscale=colorscale,
+            )
+        except ValueError as exc:
+            raise EDALensError(str(exc)) from exc
+        return _result(
+            "heatmap",
+            fig.layout.title.text or "Heatmap",
+            fig,
+            params,
+            _defaults(heatmap),
+        )
+    if num_var is None or not pd.api.types.is_numeric_dtype(plot_data[num_var]):
+        raise EDALensError(
+            "Please select a valid numerical Y variable for Heatmap mode."
+        )
+    if not is_text_like(plot_data[cat_var]):
+        raise EDALensError(
+            f"Selected X variable '{cat_var}' must be categorical or object type."
+        )
+    category_orders = _resolve_orders(plot_data, start, [cat_var], orders)
+    _apply_orders(plot_data, category_orders)
+    plot_data["obs_id"] = [f"Obs {i}" for i in range(len(plot_data))]
+    heatmap_data = plot_data.pivot(columns="obs_id", values=num_var, index=cat_var)
+    x_labels, y_labels = heatmap_data.columns.tolist(), heatmap_data.index.tolist()
+    title = f"Heatmap Numerical: {cat_var} vs Observations"
+    fig = px.imshow(
+        heatmap_data,
+        labels=dict(x="Observations", y=cat_var, color="Value"),
+        x=x_labels,
+        y=y_labels,
+        color_continuous_scale=colorscale,
+        title=title,
+        width=800,
+        height=max(600, len(y_labels) * 20),
+        aspect="auto",
+    )
+    fig.update_layout(
+        margin=dict(l=50, r=50, t=100, b=50), yaxis=dict(tickfont=dict(size=10))
+    )
+    result = _result("heatmap", title, fig, params, _defaults(heatmap))
+    result.values["category_orders"] = category_orders
+    return result
+
+
+# -- Time ----------------------------------------------------------------------------------
+LINE_AGG_IDS = dict(
+    zip(("mean", "median", "sum", "min", "max", "raw"), LINE_AGGREGATIONS)
+)
+LINE_INTERVAL_IDS = dict(zip((None, 0.95, 0.68, 0.99, "sd"), LINE_INTERVALS))
+
+
+def lineplot(
+    data,
+    x,
+    y,
+    *,
+    color=None,
+    facet_col=None,
+    facet_row=None,
+    style=None,
+    width=None,
+    agg="mean",
+    interval=None,
+    interval_style="band",
+    markers=True,
+    date_group=None,
+    dayfirst=True,
+    orders=None,
+    palette=None,
+    strict=True,
+) -> Result:
+    """Lines of numeric ``y`` along ``x``, one per ``color`` and ``style`` (dashes) value,
+    in facet panels. ``agg``: "mean", "median", "sum", "min", "max" or "raw" (every row).
+    With mean, ``interval`` (0.68, 0.95, 0.99 or "sd") as a "band" or "errorbars".
+    ``width``: a numeric column; each line's width follows its mean. A date ``x`` is
+    grouped by ``date_group`` ("week", "month", "quarter", "year"). The points are
+    ``table("summary")``."""
+    params = dict(
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        style=style,
+        width=width,
+        agg=agg,
+        interval=interval,
+        interval_style=interval_style,
+        markers=markers,
+        date_group=date_group,
+        dayfirst=dayfirst,
+        orders=orders,
+        palette=palette,
+        strict=strict,
+    )
+    frame, start = _frame(data)
+    check_mapping(
+        "lineplot",
+        frame,
+        strict,
+        x=x,
+        y=y,
+        color=color,
+        facet_col=facet_col,
+        facet_row=facet_row,
+        style=style,
+        width=width,
+    )
+    PALETTE_ = _palette(palette)
+    var_x, var_y = x, y
+    hue_used = color if color != var_x else None
+    facet_col_used, facet_row_used = facet_col, facet_row
+    style_used, width_used = style, width
+    aggregation = _choice("agg", agg, LINE_AGG_IDS)
+    interval_ = (
+        _choice("interval", interval, LINE_INTERVAL_IDS)
+        if aggregation == "Mean"
+        else "None"
+    )
+    interval_style = _choice(
+        "interval_style", interval_style, {"band": "Band", "errorbars": "Error bars"}
+    )
+    plot_data = frame.copy()
+    for name in (hue_used, style_used):
+        if name and name in plot_data.columns and not is_text_like(plot_data[name]):
+            plot_data[name] = plot_data[name].astype(str)
+    x_dates = _x_dates(plot_data[var_x], dayfirst)
+    group = None
+    if x_dates is not None:
+        group = _choice("date_group", date_group or "as-is", DATE_GROUP_IDS)
+        plot_data[var_x] = group_dates(x_dates, group)
+    category_orders = _resolve_orders(
+        plot_data,
+        start,
+        [
+            None if x_dates is not None else var_x,
+            hue_used,
+            style_used,
+            facet_col_used,
+            facet_row_used,
+        ],
+        orders,
+    )
+    _apply_orders(plot_data, category_orders)
+    if var_y == var_x or pd.to_numeric(plot_data[var_y], errors="coerce").isna().all():
+        raise EDALensError(
+            f"The lineplot needs a numeric Y other than X; '{var_y}' has no numbers to plot."
+        )
+
+    line_keys = [g for g in dict.fromkeys([hue_used, style_used]) if g]
+    panel_keys = [g for g in dict.fromkeys([facet_row_used, facet_col_used]) if g]
+    summary = line_summary(
+        plot_data, var_x, var_y, line_keys + panel_keys, aggregation, interval_
+    )
+    widths = line_widths(plot_data, line_keys, width_used) if width_used else {}
+    facet_col_vals = levels(plot_data[facet_col_used]) if facet_col_used else [None]
+    facet_row_vals = levels(plot_data[facet_row_used]) if facet_row_used else [None]
+    n_cols = len(facet_col_vals) if facet_col_used else 1
+    n_rows = len(facet_row_vals) if facet_row_used else 1
+    panel_height = 400
+    fig = make_subplots(
+        rows=n_rows,
+        cols=n_cols,
+        shared_yaxes=True,
+        shared_xaxes=True,
+        horizontal_spacing=0.1,
+        # A fixed pixel gap leaves room for each row's x-axis title above the next row's facet title.
+        vertical_spacing=min(
+            LINEPLOT_ROW_GAP_PX / (panel_height * n_rows), 0.9 / max(1, n_rows - 1)
+        ),
+        subplot_titles=[
+            f"{facet_row_used}: {r} | {facet_col_used}: {c}"
+            if facet_row_used and facet_col_used
+            else f"{facet_col_used}: {c}"
+            if facet_col_used
+            else f"{facet_row_used}: {r}"
+            if facet_row_used
+            else ""
+            for r in facet_row_vals
+            for c in facet_col_vals
+        ],
+    )
+    # One line per combination of color and style values (one key when both are the same column).
+    line_levels = [levels(plot_data[g]) for g in line_keys]
+    color_map = {
+        hv: PALETTE_[idx % len(PALETTE_)]
+        for idx, hv in enumerate(levels(plot_data[hue_used]) if hue_used else [None])
+    }
+    dash_map = {
+        sv: DASHES[idx % len(DASHES)]
+        for idx, sv in enumerate(
+            levels(plot_data[style_used]) if style_used else [None]
+        )
+    }
+    seen = set()
+    for i_row, row_val in enumerate(facet_row_vals):
+        for i_col, col_val in enumerate(facet_col_vals):
+            panel = summary
+            if facet_row_used:
+                panel = panel[panel[facet_row_used] == row_val]
+            if facet_col_used:
+                panel = panel[panel[facet_col_used] == col_val]
+            for combo in itertools.product(*line_levels):
+                values = dict(zip(line_keys, combo))
+                sub = panel
+                for g, v in values.items():
+                    sub = sub[sub[g] == v]
+                if sub.empty:
+                    continue
+                color_ = color_map[values.get(hue_used)]
+                name = ", ".join(map(str, combo)) or var_y
+                line = dict(
+                    color=color_,
+                    dash=dash_map[values.get(style_used)],
+                    width=widths.get(combo, 2),
+                )
+                has_spread = interval_ != "None" and sub["lower"].notna().any()
+                if has_spread and interval_style == "Band":
+                    band = sub.dropna(subset=["lower", "upper"])
+                    fig.add_trace(
+                        go.Scatter(
+                            x=pd.concat([band[var_x], band[var_x][::-1]]),
+                            y=pd.concat([band["upper"], band["lower"][::-1]]),
+                            fill="toself",
+                            fillcolor=_rgba(color_, 0.2),
+                            line=dict(width=0),
+                            hoverinfo="skip",
+                            legendgroup=name,
+                            showlegend=False,
+                            name=f"{name} ({interval_})",
+                        ),
+                        row=i_row + 1,
+                        col=i_col + 1,
+                    )
+                scatter_kwargs = dict(
+                    x=sub[var_x],
+                    y=sub["value"],
+                    mode="lines" + ("+markers" if markers else ""),
+                    name=name,
+                    legendgroup=name,
+                    showlegend=name not in seen,
+                    marker=dict(size=6, color=color_),
+                    line=line,
+                )
+                if has_spread and interval_style == "Error bars":
+                    scatter_kwargs["error_y"] = dict(
+                        type="data",
+                        symmetric=False,
+                        array=sub["upper"] - sub["value"],
+                        arrayminus=sub["value"] - sub["lower"],
+                        thickness=1.5,
+                        width=5,
+                        color=color_,
+                    )
+                seen.add(name)
+                fig.add_trace(
+                    go.Scatter(**scatter_kwargs), row=i_row + 1, col=i_col + 1
+                )
+    raw = aggregation == RAW_VALUES
+    y_title = var_y if raw else f"{aggregation} of {var_y}"
+    x_title = f"{var_x} ({group.lower()})" if group and group != "As is" else var_x
+    legend_title = (
+        ", ".join(dict.fromkeys(g for g in (hue_used, style_used) if g)) or None
+    )
+    title = f"Lineplot: {y_title} by {x_title}"
+    fig.update_layout(
+        width=1000,
+        height=panel_height * n_rows + 80,
+        margin=dict(b=80),
+        title=title,
+        showlegend=bool(legend_title),
+        legend_title=legend_title,
+    )
+    fig.update_xaxes(title_text=x_title, showticklabels=True)
+    fig.update_yaxes(title_text=y_title, showticklabels=True)
+    if x_dates is not None:
+        fig.update_xaxes(type="date")
+        if group and DATE_GROUPS[group][1]:
+            fig.update_xaxes(tickformat=DATE_GROUPS[group][1])
+    elif var_x in category_orders:
+        # All panels show the X steps in the chosen order, even where a line lacks some.
+        fig.update_xaxes(
+            type="category", categoryorder="array", categoryarray=category_orders[var_x]
+        )
+    result = _result("lineplot", title, fig, params, _defaults(lineplot), summary)
+    result.values.update(
+        category_orders=category_orders,
+        aggregation=aggregation,
+        interval=interval_,
+        line_keys=line_keys,
+        panel_keys=panel_keys,
+        y_title=y_title,
+        date_group=group,
+        x_dates=x_dates is not None,
+    )
+    return result
+
+
+def _time_frame(tool, data, x, y, dayfirst, orders, strict):
+    frame, start = _frame(data)
+    check_mapping(tool, frame, strict, x=x, y=y)
+    plot_data = frame.copy()
+    x_values = plot_data[x].dropna()
+    # Dates are plotted in date order; other text in the order given (default: as it appears).
+    if is_text_like(x_values) and not parse_dates(x_values, dayfirst).notna().all():
+        order = _resolve_orders(plot_data, start, [x], orders, sort=False)
+        _apply_orders(plot_data, order)
+    return plot_data
+
+
+def candlestick(
+    data,
+    x,
+    y=None,
+    *,
+    ohlc=None,
+    range_slider=False,
+    hide_weekends=None,
+    dayfirst=True,
+    orders=None,
+    strict=True,
+) -> Result:
+    """Candles per ``x`` step: from one value column ``y`` (each step's first, highest,
+    lowest and last value) or from ``ohlc`` = [open, high, low, close] columns.
+    ``hide_weekends``: drop weekend gaps from a date axis (None: when no row is on a weekend)."""
+    params = dict(
+        x=x,
+        y=y,
+        ohlc=ohlc,
+        range_slider=range_slider,
+        hide_weekends=hide_weekends,
+        dayfirst=dayfirst,
+        orders=orders,
+        strict=strict,
+    )
+    if y is None and not ohlc:
+        raise EDALensError(
+            "The candlestick plot needs y (one value column) or ohlc (four columns)."
+        )
+    if ohlc is not None and len(ohlc) != 4:
+        raise EDALensError("ohlc takes four columns: open, high, low and close.")
+    plot_data = _time_frame(
+        "candlestick",
+        data,
+        x,
+        y if not ohlc else (y or ohlc[3]),
+        dayfirst,
+        orders,
+        strict,
+    )
+    for col in ohlc or ():
+        if col not in plot_data.columns:
+            raise EDALensError(f"No column {col!r} for ohlc.")
+    if hide_weekends is None:
+        weekends = has_weekend_dates(plot_data[x], dayfirst)
+        hide_weekends = weekends is False
+    y_label = y if not ohlc else ", ".join(dict.fromkeys(ohlc))
+    title = f"Candlestick of {y_label} by {x}"
+    try:
+        frame = ohlc_frame(
+            plot_data,
+            x,
+            value=None if ohlc else y,
+            ohlc=list(ohlc) if ohlc else None,
+            dayfirst=dayfirst,
+        )
+        fig = candlestick_figure(frame, title, y_label, range_slider, hide_weekends)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise EDALensError(f"Could not build the candlestick plot: {exc}") from exc
+    if fig.data[0].x is None or not len(fig.data[0].x):
+        raise EDALensError(f"No data to plot: {x} and {y_label} have no complete rows.")
+    return _result("candlestick", title, fig, params, _defaults(candlestick), frame)
+
+
+def waterfall(
+    data, x, y, *, agg="sum", total=True, dayfirst=True, orders=None, strict=True
+) -> Result:
+    """Each ``x`` step's change of ``y`` (its "sum" or "mean") as rising and falling bars,
+    with a ``total`` bar at the end."""
+    params = dict(
+        x=x, y=y, agg=agg, total=total, dayfirst=dayfirst, orders=orders, strict=strict
+    )
+    plot_data = _time_frame("waterfall", data, x, y, dayfirst, orders, strict)
+    aggregation = _choice("agg", agg, {"sum": "Sum", "mean": "Mean"})
+    title = f"Waterfall: {aggregation} of {y} by {x}"
+    try:
+        changes = waterfall_frame(plot_data, x, y, aggregation, dayfirst)
+        fig = waterfall_figure(changes, title, y, total)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise EDALensError(f"Could not build the waterfall plot: {exc}") from exc
+    if fig.data[0].x is None or not len(fig.data[0].x):
+        raise EDALensError(f"No data to plot: {x} and {y} have no complete rows.")
+    return _result(
+        "waterfall",
+        title,
+        fig,
+        params,
+        _defaults(waterfall),
+        changes.rename(y).to_frame(),
+    )

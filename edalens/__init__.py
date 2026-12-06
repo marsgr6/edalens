@@ -10,6 +10,10 @@ In Jupyter, ``edalens.walk(df)`` shows the app inside the notebook with ``df`` l
 ``edalens.walk(df, mode="browser")`` runs it in the browser with no server (pygwalker style).
 In Google Colab, ``edalens.run_colab()`` also opens a public localtunnel link.
 Charts saved in the app's Report page come back with ``app.report()`` (an ``edalens.Report``).
+
+The analyses also run as plain functions, with no server: ``edalens.viz`` (plots),
+``edalens.stats`` (statistics) and ``edalens.ts`` (time series); each returns an ``edalens.Result``.
+``edalens.interact(tool, df)`` adds notebook controls (needs ipywidgets).
 """
 
 from importlib.metadata import PackageNotFoundError, version
@@ -36,4 +40,32 @@ __all__ = [
     "show",
     "walk",
     "__version__",
+    "EDALensError",
+    "Result",
+    "interact",
+    "stats",
+    "tools",
+    "ts",
+    "viz",
 ]
+
+_LAZY = {  # Loaded on first use, so `import edalens` stays light.
+    "ts": ("edalens.ts", None),
+    "stats": ("edalens.stats", None),
+    "viz": ("edalens.viz", None),
+    "tools": ("edalens.tools", None),
+    "widgets": ("edalens.widgets", None),
+    "interact": ("edalens.widgets", "interact"),
+    "Result": ("edalens.result", "Result"),
+    "EDALensError": ("edalens.result", "EDALensError"),
+}
+
+
+def __getattr__(name):
+    if name not in _LAZY:
+        raise AttributeError(f"module 'edalens' has no attribute {name!r}")
+    from importlib import import_module
+
+    module, attribute = _LAZY[name]
+    value = import_module(module)
+    return getattr(value, attribute) if attribute else value
