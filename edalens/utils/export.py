@@ -5,9 +5,10 @@ import io
 import plotly.graph_objects as go
 
 PDF_HELP = (
-    "PDF export renders the chart with kaleido: `pip install kaleido` "
-    "(or `pip install 'edalens[pdf]'`). kaleido 1.x also needs Google Chrome or "
-    "Chromium; without one, run `import kaleido; kaleido.get_chrome_sync()` once."
+    "PDF export renders the chart with kaleido: `pip install -U 'edalens[pdf]'` "
+    "(it also brings plotly 6.1.1 or newer, which kaleido 1.x needs). kaleido 1.x "
+    "also needs Google Chrome or Chromium; without one, run "
+    "`import kaleido; kaleido.get_chrome_sync()` once."
 )
 
 # Like seaborn's plotting contexts: one scale for text, lines and markers.

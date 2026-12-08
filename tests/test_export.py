@@ -25,7 +25,7 @@ def test_missing_kaleido_explains_how_to_get_pdf_export(monkeypatch):
     monkeypatch.setitem(
         sys.modules, "kaleido", None
     )  # import kaleido raises ImportError
-    with pytest.raises(ExportError, match="pip install kaleido"):
+    with pytest.raises(ExportError, match=r"pip install -U 'edalens\[pdf\]'"):
         figure_pdf(go.Figure(go.Scatter(y=[1, 2])))
 
 

@@ -226,6 +226,11 @@ Each chart has a **📄 Prepare PDF** button that renders it with
 pip install 'edalens[pdf]'
 ```
 
+This also upgrades plotly to 6.1.1 or newer: kaleido 1.x does not work with
+plotly 5, where `fig.write_image()` then fails with "requires the kaleido
+package" even though kaleido is installed. If you must stay on plotly 5, use
+`pip install "kaleido==0.2.1"` instead (EDALens supports both).
+
 kaleido 1.x drives an installed Google Chrome or Chromium. On a machine without
 one (Colab, servers), download a copy once with
 `python -c "import kaleido; kaleido.get_chrome_sync()"`. Without kaleido, the
