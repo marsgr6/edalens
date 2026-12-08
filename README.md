@@ -14,6 +14,29 @@ quick visualization prototyping.
 pip install edalens
 ```
 
+A complete example, from reading the data to charts and a test:
+
+```python
+import pandas as pd
+import edalens as eda
+
+df = pd.read_csv(
+    "https://raw.githubusercontent.com/marsgr6/r-scripts/refs/heads/master/data/viz_data/Penguins.csv"
+)
+
+eda.walk(df, module="viz")                     # the Visualization app in the notebook, df loaded
+eda.walk(df, module="viz", mode="browser")     # the same with no server (Colab, JupyterHub)
+
+eda.viz.scatter(df, x="bill_length_mm", y="bill_depth_mm", color="species").figure().show()
+print(eda.stats.compare(df, value="body_mass_g", group="species").values["sentence"])
+```
+
+**[docs/EXAMPLES.md](docs/EXAMPLES.md)** walks through every feature with this
+dataset: opening the app or one part of it, each chart and test as a Python
+function, time series, reports (HTML and PDF) and notebook controls.
+
+Ways to open the app:
+
 ```python
 import edalens
 
@@ -275,7 +298,8 @@ cannot reach Python; PDF and Publish need the server mode.
 The analyses behind the pages are plain functions, with no server or Streamlit
 involved. Each takes the data first and returns a `Result`, which holds named
 figures, tables, values and notes. A `Result` displays itself in a notebook and
-offers `to_html()`, `save_html()` and `to_report()`.
+offers `to_html()`, `save_html()` and `to_report()`. Complete, runnable examples
+for every module are in [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
 ```python
 import edalens as eda

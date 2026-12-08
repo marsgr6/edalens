@@ -1,0 +1,372 @@
+# EDALens examples
+
+Complete examples you can copy into a notebook or a script. They use two
+public datasets from
+[marsgr6/r-scripts › data/viz_data](https://github.com/marsgr6/r-scripts/tree/master/data/viz_data):
+
+- **Penguins.csv**: 344 penguins, with species, island and sex (text), bill,
+  flipper and body-mass measurements (numbers), and some missing values.
+- **ts_data_precipitation.csv**: monthly river flows and precipitation from
+  1980 on, with dates like `01-02-1980` (day first) in a `FECHA` column.
+
+Contents:
+
+1. [Install](#1-install)
+2. [Load data](#2-load-data)
+3. [Open the app on your data](#3-open-the-app-on-your-data)
+4. [Charts as Python functions (`eda.viz`)](#4-charts-as-python-functions-edaviz)
+5. [Statistics (`eda.stats`)](#5-statistics-edastats)
+6. [Time series (`eda.ts`)](#6-time-series-edats)
+7. [Working with a `Result`](#7-working-with-a-result)
+8. [Reports: HTML and PDF](#8-reports-html-and-pdf)
+9. [Notebook controls](#9-notebook-controls)
+10. [From the terminal](#10-from-the-terminal)
+
+---
+
+## 1. Install
+
+```bash
+pip install edalens
+```
+
+Optional extras:
+
+```bash
+pip install 'edalens[pdf]'       # PDF export of charts and reports
+pip install 'edalens[widgets]'   # notebook controls (eda.interact)
+```
+
+`edalens[pdf]` installs kaleido 1.x and plotly 6.1.1 or newer (kaleido 1.x does
+not work with plotly 5). kaleido 1.x also needs Google Chrome or Chromium. On a
+machine without one (Colab, a server), download a copy once:
+
+```bash
+python -c "import kaleido; kaleido.get_chrome_sync()"
+```
+
+## 2. Load data
+
+Any pandas DataFrame works. Read a CSV from a file or a URL:
+
+```python
+import pandas as pd
+import edalens as eda
+
+df = pd.read_csv(
+    "https://raw.githubusercontent.com/marsgr6/r-scripts/refs/heads/master/data/viz_data/Penguins.csv"
+)
+df.head()
+```
+
+|   | species | island    | bill_length_mm | bill_depth_mm | flipper_length_mm | body_mass_g | sex    |
+|---|---------|-----------|---------------:|--------------:|------------------:|------------:|--------|
+| 0 | Adelie  | Torgersen | 39.1           | 18.7          | 181.0             | 3750.0      | Male   |
+| 1 | Adelie  | Torgersen | 39.5           | 17.4          | 186.0             | 3800.0      | Female |
+| 2 | Adelie  | Torgersen | 40.3           | 18.0          | 195.0             | 3250.0      | Female |
+
+A local file works the same way: `pd.read_csv("my_data.csv")`. Text columns
+(here `species`, `island`, `sex`) are used as categories, and number columns as
+numbers.
+
+## 3. Open the app on your data
+
+Every call below opens the app with `df` already loaded, so you skip the upload
+step.
+
+```python
+eda.walk(df)                     # the app inside the notebook cell
+eda.show(df)                     # the app in its own browser tab
+```
+
+**Only one part of the app** (`module=`). The app opens straight on that page:
+
+```python
+eda.walk(df, module="viz")                    # Visualization (plus Load data, Missing data, Report)
+eda.walk(df, module="stats")                  # Statistics
+eda.walk(df, module="viz.distributions")      # Visualization, distribution plots only
+eda.walk(df, module="viz.scatter")            # one plot, with no Plot dropdown
+eda.walk(df, module="viz.scatter,regression") # a few plots
+```
+
+| `module=` | What opens |
+|---|---|
+| `"viz"` or `"visualization"` | Visualization, with every plot |
+| `"stats"` or `"statistics"` | Statistics |
+| `"ts"` or `"timeseries"` | The Time Series sections |
+| `"viz.comparisons"`, `"viz.distributions"`, `"viz.relationships"`, `"viz.time"`, `"viz.missing"` | One family of plots |
+| `"viz.<plot>"`, for example `"viz.histogram"` | One plot (or a comma-separated list) |
+
+**With no server** (`mode="browser"`): Python runs inside the browser (Pyodide).
+Use it in Google Colab, JupyterHub or any remote kernel where a local server
+cannot be reached. The first start downloads the packages and takes a minute.
+
+```python
+eda.walk(df, module="viz", mode="browser")
+eda.show(df, module="stats", mode="browser")
+```
+
+**Save a standalone page** that anyone can open, with the data inside it:
+
+```python
+eda.walk(df, module="viz", mode="browser", display=False).save("penguins_app.html")
+```
+
+Open it through a web server, not by double-clicking the file:
+
+```bash
+python -m http.server 8611   # then open http://localhost:8611/penguins_app.html
+```
+
+**Stop a server** started by `walk()` or `show()` in server mode:
+
+```python
+app = eda.walk(df, module="viz")
+# ... use the app ...
+app.stop()
+```
+
+In Google Colab, `eda.run_colab(df)` opens the app through a public tunnel link
+(see the README).
+
+## 4. Charts as Python functions (`eda.viz`)
+
+Each plot of the Visualization page is a function: data first, then the same
+roles as in the app (`x`, `y`, `color`, `facet_col`, `facet_row`, `size`).
+It returns a `Result`; `.figure()` gives the Plotly figure.
+
+```python
+import pandas as pd
+import edalens as eda
+
+df = pd.read_csv(
+    "https://raw.githubusercontent.com/marsgr6/r-scripts/refs/heads/master/data/viz_data/Penguins.csv"
+)
+
+# Where are the gaps? (missingno-style matrix)
+eda.viz.missing(df).figure().show()
+
+# Counts per species, split by sex
+eda.viz.bars(df, x="species", color="sex").figure().show()
+
+# Mean body mass per island and species
+eda.viz.bars(df, x="island", y="body_mass_g", agg="mean", color="species").figure().show()
+
+# Flipper length per species and sex, as violins
+eda.viz.boxes(df, x="species", y="flipper_length_mm", color="sex", kind="violin").figure().show()
+
+# Distribution of flipper length per species
+eda.viz.histogram(df, x="flipper_length_mm", color="species", stat="density").figure().show()
+
+# Bill length against depth, bubble size by body mass
+eda.viz.scatter(
+    df, x="bill_length_mm", y="bill_depth_mm", color="species", size="body_mass_g"
+).figure().show()
+
+# Every pair of numeric columns
+eda.viz.pairplot(df, color="species").figure().show()
+
+# Correlations, clustered with Ward linkage
+eda.viz.clustermap(df, linkage="ward").figure().show()
+```
+
+**Regression with a fit table.** A quadratic fit per species, with a 95%
+confidence band:
+
+```python
+r = eda.viz.regression(df, x="bill_length_mm", y="bill_depth_mm", color="species", order=2)
+r.figure().show()
+r.table("summary")      # n, coefficients, R², adjusted R² and p-value per species
+```
+
+**Order the categories** with `orders=`. Levels you leave out are dropped from
+the chart:
+
+```python
+eda.viz.boxes(
+    df, x="species", y="body_mass_g",
+    orders={"species": ["Gentoo", "Chinstrap", "Adelie"]},
+).figure().show()
+```
+
+**Large data**: plots with one point per row (scatter, regression, pairplot,
+catplot) draw a random sample of 50,000 rows. Pass `max_rows=None` to use every
+row, or `seed=` for a different sample.
+
+All 17 plots: `bars`, `boxes`, `catplot`, `histogram`, `density`, `ridges`,
+`scatter`, `density2d`, `regression`, `pairplot`, `correlation`, `clustermap`,
+`heatmap`, `lineplot`, `candlestick`, `waterfall` and `missing`. Each one's
+docstring lists its options: `help(eda.viz.histogram)`.
+
+**From the app to code.** Under every chart in the app, **🐍 Python code** shows
+the `eda.viz` call that recreates it, plus plain Plotly code where there is
+some. Every `Result` from `eda.viz` carries the same call:
+
+```python
+r = eda.viz.scatter(df, x="bill_length_mm", y="bill_depth_mm", color="species")
+print(r.values["code"])
+```
+
+## 5. Statistics (`eda.stats`)
+
+```python
+import pandas as pd
+import edalens as eda
+
+df = pd.read_csv(
+    "https://raw.githubusercontent.com/marsgr6/r-scripts/refs/heads/master/data/viz_data/Penguins.csv"
+)
+
+# One row per column: type, missing, unique, mean, median, SD, skew, outliers
+eda.stats.summary(df).table("summary")
+```
+
+**Do the groups differ?** `compare` picks the test (ANOVA here, with three
+groups), runs post-hoc comparisons and checks the assumptions:
+
+```python
+r = eda.stats.compare(df, value="body_mass_g", group="species")
+print(r.values["sentence"])
+# One-way ANOVA: statistic = 344, p < 0.001 → a significant difference at α = 0.05.
+# Effect size η² = 0.67 (large).
+
+r.table("pairwise")         # Tukey comparisons between every pair of species
+r.table("assumptions")      # normality (Shapiro-Wilk) and equal variances (Levene)
+r.figure("pairwise").show() # confidence intervals of the differences
+```
+
+Use `test="nonparametric"` for Mann-Whitney or Kruskal-Wallis.
+
+**Are two categories related?** A chi-square test, with the residuals showing
+which cells drive it:
+
+```python
+r = eda.stats.association(df, "species", "island")
+print(r.values["sentence"])
+r.table("observed")
+r.figure("residuals").show()
+```
+
+**Correlations, outliers, PCA and distribution fitting:**
+
+```python
+r = eda.stats.correlations(df, method="spearman")
+r.table("top_pairs")              # the strongest pairs, with p-values
+
+r = eda.stats.outliers(df, method="iqr")
+r.table("counts")                 # outliers per column
+clean = df[~r.values["mask"]]     # the rows that are not flagged
+
+r = eda.stats.pca(df, color="species")
+r.figure("biplot").show()
+r.table("variance")               # variance explained per component
+
+r = eda.stats.fit_distribution(df, "flipper_length_mm")
+r.table("ranking")                # candidate distributions, best fit first
+r.figure("density").show()
+```
+
+## 6. Time series (`eda.ts`)
+
+`eda.ts.prepare` reads the dates, sets the frequency and aggregates. Every
+other function takes the prepared series, or the raw DataFrame with the same
+arguments.
+
+```python
+import pandas as pd
+import edalens as eda
+
+rain = pd.read_csv(
+    "https://raw.githubusercontent.com/marsgr6/r-scripts/master/data/viz_data/ts_data_precipitation.csv"
+)
+
+s = eda.ts.prepare(rain, date="FECHA", variables=["PM0141", "PM0501"], freq="monthly", dayfirst=True)
+
+eda.ts.plot(s).figure().show()                              # the series, with ±1 SD bands
+eda.ts.decompose(s, period=12, variable="PM0141").figure("decomposition").show()
+eda.ts.anomalies(s, contamination=0.03).table("flagged")    # the unusual months
+eda.ts.trend(s).table("summary")                            # trend per variable
+eda.ts.forecast(s, method="sarima", horizon=24).figure().show()
+
+# Without prepare: the same arguments, in one call
+eda.ts.plot(rain, date="FECHA", variables="PM0141", freq="monthly", dayfirst=True)
+```
+
+Also available: `profiles` (by hour, weekday, month…), `calendar` (calendar
+heatmap), `heatmap_profiles` and `changepoints`. `forecast` also offers
+`method="prophet"`.
+
+## 7. Working with a `Result`
+
+Every function returns a `Result`:
+
+| Part | What it holds |
+|---|---|
+| `r.figures` | Named Plotly figures; `r.figure()` is the first, `r.figure("biplot")` a named one |
+| `r.tables` | Named DataFrames; `r.table()` is the first, `r.table("summary")` a named one |
+| `r.values` | Numbers and other values (`p_value`, `sentence`, `code`…) |
+| `r.notes` | Remarks, such as "rows with missing values were dropped" |
+
+```python
+r = eda.stats.pca(df, color="species")
+list(r.figures), list(r.tables)    # (['scree', 'biplot', 'loadings'], ['variance', 'loadings', 'scores'])
+
+r                                  # in a notebook, shows everything
+r.save_html("pca.html")            # one page with every figure and table
+r.figure("biplot").write_image("biplot.png")   # needs edalens[pdf]
+```
+
+Wrong column names or types raise `eda.EDALensError` with a plain message:
+
+```python
+try:
+    eda.viz.scatter(df, x="species", y="bill_depth_mm")
+except eda.EDALensError as err:
+    print(err)
+```
+
+## 8. Reports: HTML and PDF
+
+Collect results in a `Report` and export one HTML dashboard or a PDF:
+
+```python
+report = eda.Report("Penguins EDA")
+eda.viz.bars(df, x="species", color="sex").to_report(report)
+eda.stats.compare(df, value="body_mass_g", group="species").to_report(report)
+report.add(eda.viz.pairplot(df, color="species").figure(), note="Every pair of measurements.")
+
+report.save_html("penguins_report.html")
+report.save_pdf("penguins_report.pdf", context="talk")    # needs edalens[pdf]
+```
+
+**From the app:** under each chart, **➕ Add to report**. Then, on the Report
+page, **💾 Send to Python** hands the report to your notebook (server mode only):
+
+```python
+app = eda.walk(df, module="viz")
+# ... add charts in the app, then Report → 💾 Send to Python
+report = app.report()
+report.save_html("from_the_app.html")
+```
+
+## 9. Notebook controls
+
+`eda.interact` builds dropdowns and sliders from a function's options. The chart
+redraws when you change them. It needs `pip install 'edalens[widgets]'`.
+
+```python
+eda.interact("viz.scatter", df)                    # pick x, y, color, size…
+eda.interact("viz.histogram", df, x="body_mass_g") # fix some options, vary the rest
+eda.interact("stats.compare", df)
+```
+
+`eda.tools.list_tools()` lists every function and its options.
+
+## 10. From the terminal
+
+```bash
+edalens                                   # the whole app, upload a CSV in it
+edalens --module viz --data https://raw.githubusercontent.com/marsgr6/r-scripts/refs/heads/master/data/viz_data/Penguins.csv
+edalens --module viz.scatter --data penguins.csv
+edalens --help
+```
