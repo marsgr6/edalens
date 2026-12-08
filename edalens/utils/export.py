@@ -67,7 +67,8 @@ def _widen_gaps(layout: dict, axis: str, scale: float) -> None:
     for n in names:
         if isinstance(layout[n], dict) and "domain" in layout[n]:
             old = tuple(layout[n]["domain"])
-            layout[n]["domain"] = moved[old]
+            # Rounding can land a hair outside [0, 1] (1.0000000000000002), which plotly refuses.
+            layout[n]["domain"] = [min(max(v, 0.0), 1.0) for v in moved[old]]
     # Facet titles sit just above their panel's top edge: keep them there.
     tops = {round(b, 6): moved[(a, b)][1] for a, b in spans}
     ref = "yref" if axis == "yaxis" else "xref"

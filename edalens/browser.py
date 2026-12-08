@@ -66,6 +66,9 @@ DATA_ENTRY_SOURCE = entry_source(True)
 ENTRY_SOURCE = entry_source(False)
 
 
+# Top-level modules the app imports (edalens.tools and edalens.widgets are notebook-only).
+LIBRARY_MODULES = ("result", "ts", "stats", "viz")
+
 DEFAULT_HEIGHT = 900
 LARGE_OUTPUT_BYTES = 50_000_000
 
@@ -73,7 +76,8 @@ LARGE_OUTPUT_BYTES = 50_000_000
 def app_files() -> Dict[str, str]:
     """Source of the routed app, keyed by its path in the browser's file system."""
     package = app_script().parent
-    paths = [package / "app.py"]
+    # The pages render Results from the Streamlit-free analysis modules.
+    paths = [package / f"{name}.py" for name in ("app", *LIBRARY_MODULES)]
     for subpackage in ("views", "utils"):
         paths += sorted((package / subpackage).glob("*.py"))
     files = {

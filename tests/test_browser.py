@@ -127,3 +127,29 @@ def test_browser_entry_preloads_data_and_uses_a_radio_menu(
     assert app.session_state["data_loaded"] is True
     assert list(app.session_state["filtered_df"].columns) == list(sample.columns)
     assert app.sidebar.radio[0].value == "Load data"
+
+
+def test_shipped_files_alone_import_every_page(tmp_path):
+    """The page's file system holds only app_files(): every page must import from it."""
+    import subprocess
+
+    for path, text in browser.app_files().items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    pages = ["edalens.app"] + [
+        f"edalens.views.{path.stem}"
+        for path in sorted((tmp_path / "edalens" / "views").glob("*.py"))
+    ]
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import edalens\n"
+        "assert edalens.__file__.startswith(sys.argv[1]), edalens.__file__\n"
+        "for name in sys.argv[2:]: __import__(name)\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path), *pages],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]

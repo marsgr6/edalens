@@ -91,3 +91,28 @@ def test_matplotlib_context_is_restored_after_export():
     assert figure_pdf(fig, "poster").startswith(b"%PDF")
     assert (title.get_fontsize(), line.get_linewidth()) == before
     plt.close(fig)
+
+
+def test_widened_gaps_keep_every_domain_inside_the_figure():
+    """A pairplot's grid can round to a domain edge of 1.0000000000000002."""
+    import pandas as pd
+
+    from edalens import viz
+
+    data = pd.DataFrame(
+        {
+            "a": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            "b": [2.0, 1.0, 4.0, 3.0, 6.0, 5.0],
+            "c": [5.0, 3.0, 1.0, 2.0, 4.0, 6.0],
+            "d": [1.5, 2.5, 3.5, 2.0, 1.0, 4.0],
+            "g": list("xyxyxy"),
+        }
+    )
+    fig = viz.pairplot(data, color="g").figure()
+    for context in ("paper", "notebook", "talk", "poster"):
+        layout = scaled_figure(fig, context).layout
+        for axis in [
+            k for k in layout.to_plotly_json() if k.startswith(("xaxis", "yaxis"))
+        ]:
+            low, high = layout[axis].domain
+            assert 0 <= low <= high <= 1
