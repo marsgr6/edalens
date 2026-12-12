@@ -40,6 +40,25 @@ REPORT_DIR_ENV = "EDALENS_REPORT_DIR"
 IMAGE_DPI = 200
 
 
+# On a phone, a chart keeps its desktop margins and legend, and its plot area shrinks to a
+# strip: below this width, slim the side margins and put the legend under the plot.
+NARROW_PX = 700
+NARROW_SCRIPT = """<script>
+(function () {
+  var narrow = { "margin.l": 45, "margin.r": 10, "legend.orientation": "h", "legend.x": 0,
+                 "legend.xanchor": "left", "legend.y": -0.25, "legend.yanchor": "top" };
+  var done = false;
+  function fit() {
+    if (done || window.innerWidth >= %d || !window.Plotly) return;
+    done = true;
+    document.querySelectorAll(".js-plotly-plot").forEach(function (el) { Plotly.relayout(el, narrow); });
+  }
+  window.addEventListener("load", fit);
+  window.addEventListener("resize", fit);
+})();
+</script>""" % NARROW_PX
+
+
 @dataclass
 class ReportItem:
     """One saved chart: a Plotly spec, or a matplotlib figure as SVG and PNG."""
@@ -205,6 +224,7 @@ class Report:
   table.data th:first-child, table.data td:first-child {{ text-align: left; }}
   nav {{ max-width: 1400px; margin: 0 auto; padding: 0 24px; }}
   nav ol {{ margin: 6px 0 0; columns: 2; }}
+  @media (max-width: 600px) {{ nav ol {{ columns: 1; }} }}
   nav li.text {{ font-weight: 600; }}
   nav a {{ color: inherit; }}
   footer {{ text-align: center; color: var(--muted); font-size: .8rem; padding: 0 0 24px; }}
@@ -220,6 +240,7 @@ class Report:
 {cards}
 </main>
 <footer>Made with EDALens</footer>
+{NARROW_SCRIPT if self.charts else ""}
 </body>
 </html>
 """

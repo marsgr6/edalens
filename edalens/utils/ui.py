@@ -4,6 +4,7 @@ import sys
 from typing import Optional, Sequence
 
 import re
+from pathlib import Path
 import streamlit as st
 
 from edalens.utils.export import CONTEXTS, DEFAULT_CONTEXT, ExportError, figure_pdf
@@ -206,3 +207,54 @@ def pyplot(fig, **kwargs) -> None:
     key = _chart_key()
     st.pyplot(fig, **kwargs)
     _chart_actions(fig, key)
+
+
+ERROR_HINT = (
+    "Try other options or columns; if the data changed, reload it. The rest of the app still works."
+)
+
+
+def error_summary(exc: BaseException) -> str:
+    """One plain sentence for an unexpected error: what went wrong and, for EDALens'
+    own code, where."""
+    import traceback
+
+    from edalens.result import EDALensError
+
+    message = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    if isinstance(exc, EDALensError):
+        return message
+    if isinstance(exc, MemoryError):
+        return "Not enough memory for this step: subsample the data (Load data page) or pick fewer columns."
+    if isinstance(exc, KeyError):
+        what = f"The column or option {message} was not found"
+    else:
+        kind = type(exc).__name__
+        what = f"{kind}: {message}" if message else kind
+    # EDALens' own frames (files inside the installed package, whatever the folder around it is
+    # called), without the router (app.py), which every page goes through.
+    package = Path(__file__).resolve().parents[1]
+    frames = []
+    for frame in traceback.extract_tb(exc.__traceback__):
+        try:
+            inside = Path(frame.filename).resolve().relative_to(package)
+        except ValueError:
+            continue
+        if inside.as_posix() != "app.py":
+            frames.append((frame, inside))
+    if frames:
+        last, inside = frames[-1]
+        module = inside.with_suffix("").as_posix().replace("/", ".")
+        what += f" (in {module}, {last.name})"
+    return what
+
+
+def show_error(exc: BaseException) -> None:
+    """A short summary of an unexpected error instead of Streamlit's traceback, which
+    stays available under "Technical details" for bug reports."""
+    import traceback
+
+    st.error(f"⚠️ Something went wrong on this page. {error_summary(exc)}", icon=None)
+    st.caption(ERROR_HINT)
+    with st.expander("Technical details (for a bug report)"):
+        st.code("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)), language="text")

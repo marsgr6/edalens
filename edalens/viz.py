@@ -65,7 +65,7 @@ from edalens.utils.plot_utils import (
     date_values,
     facet_levels,
     facet_panels,
-    facet_regression,
+    _fit_traces,
     fill_steps,
     group_dates,
     has_weekend_dates,
@@ -75,7 +75,7 @@ from edalens.utils.plot_utils import (
     line_widths,
     numeric_heatmap_figure,
     ohlc_frame,
-    regression_figure,
+    regression_stats,
     rug_trace,
     step_histogram_frame,
     waterfall_figure,
@@ -1897,6 +1897,116 @@ def ridges(
 
 
 # -- Relationships -------------------------------------------------------------------------
+DENSITY_IDS = {
+    "hist": "2D histogram",
+    "contours": "Contours",
+    "filled": "Filled contours",
+}
+FIT_METHOD_IDS = {m.lower(): m for m in FIT_METHODS}
+MARGINAL_IDS = {m: m for m in MARGINAL_KINDS}
+SIZE_SCALE_IDS = {"none": "None", "minmax": "Min-Max Normalize"}
+CI_LEVELS = (None, 0.68, 0.90, 0.95, 0.99)
+CONTOUR_POINT_DIM = 0.3  # Under contours, point opacity is scaled by this
+CONTOUR_POINT_SHRINK = 0.5  # and point diameter by this.
+OVERALL_FIT_COLOR = (
+    "#444444"  # One fit for all rows while the points are coloured by group.
+)
+_NONE = (None, "none", "None", "")
+
+
+def _fit_methods(fit) -> list:
+    """``fit`` as the app's method labels: [] for None, else "Polynomial" and/or "LOWESS"."""
+    if fit in _NONE:
+        return []
+    names = [fit] if isinstance(fit, str) else list(fit)
+    return list(
+        dict.fromkeys(
+            _choice("fit", m, FIT_METHOD_IDS) for m in names if m not in _NONE
+        )
+    )
+
+
+def _marginal(name, value):
+    return None if value in _NONE else _choice(name, value, MARGINAL_IDS)
+
+
+def _fade(trace) -> None:
+    """Fade a point trace where its points are sparse (opacity from their 2D density)."""
+    if trace.x is None or len(trace.x) <= 2:
+        return
+    xs = np.asarray(trace.x, dtype=float)
+    ys = np.asarray(trace.y, dtype=float)
+    finite = np.isfinite(xs) & np.isfinite(ys)
+    alpha = np.full(len(xs), 0.5)
+    try:
+        coords = np.vstack([xs[finite], ys[finite]])
+        density = gaussian_kde(coords)(coords)
+        alpha[finite] = 0.15 + 0.7 * (density - density.min()) / (
+            density.max() - density.min() + 1e-9
+        )
+    except Exception:  # Too few points, or points on a line: no 2D density.
+        return trace.update(marker=dict(opacity=0.5))
+    trace.update(marker=dict(opacity=alpha))
+
+
+def _groups(frame, color, category_orders, palette) -> list:
+    """``(value, colour)`` of each colour group, in the order px colours the points."""
+    if not color:
+        return [(None, palette[0])]
+    values = facet_levels(frame, color, category_orders)
+    return [(v, palette[i % len(palette)]) for i, v in enumerate(values)]
+
+
+def _layer_panels(frame, facet_col, facet_row, category_orders, margins):
+    """Each panel (row, col, rows) to add layers to; with margins, the main panel (1, 1)."""
+    if margins:
+        return [(1, 1, frame)]
+    _, _, panels = facet_panels(
+        frame, facet_col, facet_row, category_orders, bottom_up=True
+    )
+    return [(row, col, subset) for row, col, subset, _ in panels]
+
+
+def _density_traces(frame, x, y, kind, counts, groups, color, show_legend) -> list:
+    pairs = frame.dropna(subset=[x, y])
+    if kind == "2D histogram":
+        return [
+            go.Histogram2d(
+                x=pairs[x],
+                y=pairs[y],
+                histnorm="" if counts else "probability density",
+                coloraxis="coloraxis",
+                name="Density",
+                hovertemplate=None,
+            )
+        ]
+    traces = []
+    for value, hue in groups:
+        part = pairs[pairs[color] == value] if value is not None else pairs
+        if len(part) < 3:
+            continue
+        label = str(value) if value is not None else "Density"
+        filled = kind == "Filled contours"
+        traces.append(
+            go.Histogram2dContour(
+                x=part[x],
+                y=part[y],
+                name=label,
+                legendgroup=label,
+                showlegend=show_legend,
+                showscale=False,
+                ncontours=10,
+                contours=dict(coloring="fill" if filled else "none"),
+                colorscale=[[0, _rgba(hue, 0.0)], [1, _rgba(hue, 0.55)]]
+                if filled
+                else None,
+                line=dict(color=hue, width=2),
+                hoverinfo="skip",
+            )
+        )
+    return traces
+
+
 def scatter(
     data,
     x,
@@ -1908,20 +2018,44 @@ def scatter(
     size=None,
     style=None,
     z=None,
+    points=True,
     opacity=0.8,
     size_max=10,
     size_scale="none",
-    rug=False,
+    fade=False,
     projections=False,
+    density=None,
+    counts=False,
+    fit=None,
+    order=1,
+    ci=0.95,
+    lowess_frac=0.66,
+    per_color=True,
+    marginal_x=None,
+    marginal_y="same",
+    rug=False,
     orders=None,
     palette=None,
     max_rows=SAMPLE_ROWS,
     seed=0,
     strict=True,
 ) -> Result:
-    """A scatter plot of ``y`` against ``x``: ``color``, ``size`` (numeric) and ``style``
-    (marker symbol) per row, in facet panels; with ``z``, a 3D scatter (``projections``:
-    each point's shadow on the walls). ``size_scale="minmax"`` rescales sizes to 10-50."""
+    """``y`` against ``x`` in layers that combine freely:
+
+    - **Points** (``points``): ``color``, ``size`` (numeric), ``style`` (marker symbol),
+      ``opacity``, ``fade`` (faded where sparse). ``size_scale="minmax"`` rescales sizes to
+      10-50. With ``z``, a 3D scatter (``projections``: shadows on the walls), points only.
+    - **Density** (``density``): "hist" (a 2D histogram of every row; ``counts`` instead of
+      density), "contours" or "filled" (a set per colour; the points get smaller and
+      fainter so the contours stand out).
+    - **Fit** (``fit``): "polynomial" (OLS of ``order`` 1-3 with a ``ci`` band) and/or
+      "lowess" (``lowess_frac``: the span); per colour or, ``per_color=False``, one for all
+      rows. The OLS results per panel and colour are ``table("summary")``.
+    - **Margins** (``marginal_x``, ``marginal_y``): "rug", "histogram", "box" or "violin"
+      (``marginal_y="same"`` copies ``marginal_x``); not beside facets, where ``rug`` puts
+      ticks in each panel instead.
+
+    Densities and fits use every row; only the points are sampled (``max_rows``)."""
     params = dict(
         x=x,
         y=y,
@@ -1931,11 +2065,22 @@ def scatter(
         size=size,
         style=style,
         z=z,
+        points=points,
         opacity=opacity,
         size_max=size_max,
         size_scale=size_scale,
-        rug=rug,
+        fade=fade,
         projections=projections,
+        density=density,
+        counts=counts,
+        fit=fit,
+        order=order,
+        ci=ci,
+        lowess_frac=lowess_frac,
+        per_color=per_color,
+        marginal_x=marginal_x,
+        marginal_y=marginal_y,
+        rug=rug,
         orders=orders,
         palette=palette,
         max_rows=max_rows,
@@ -1956,17 +2101,49 @@ def scatter(
         z=z,
         style=style,
     )
-    size_scale = _choice(
-        "size_scale", size_scale, {"none": "None", "minmax": "Min-Max Normalize"}
+    size_scale = _choice("size_scale", size_scale, SIZE_SCALE_IDS)
+    density = None if density in _NONE else _choice("density", density, DENSITY_IDS)
+    methods = _fit_methods(fit)
+    if order not in (1, 2, 3):
+        raise EDALensError("order must be 1, 2 or 3.")
+    ci_level = None if ci in _NONE else (ci * 100 if ci <= 1 else ci)
+    marginal_x = _marginal("marginal_x", marginal_x)
+    marginal_y = (
+        marginal_x if marginal_y == "same" else _marginal("marginal_y", marginal_y)
     )
-    PALETTE_ = _palette(palette)
+    faceted = bool(facet_col or facet_row)
     result = Result("viz.scatter", f"{y} against {x}", params=params)
-    plot_data = _sample(frame, max_rows, seed, result)
+    if z is not None and (density or methods or marginal_x or marginal_y):
+        result.note(
+            "info",
+            "Density, fit and margins are not drawn in 3D; showing the points.",
+            "layers_off_in_3d",
+        )
+        density, methods, marginal_x, marginal_y = None, [], None, None
+    if faceted and (marginal_x or marginal_y):
+        result.note(
+            "info",
+            "Marginal plots cannot sit beside facet panels; showing rug ticks in "
+            "each panel instead.",
+            "margins_need_no_facets",
+        )
+        marginal_x = marginal_y = None
+        rug = True
+    if not (points or density or methods):
+        raise EDALensError("Nothing to draw: turn on points, a density or a fit.")
+    margins = bool(marginal_x or marginal_y)
+    PALETTE_ = _palette(palette)
+
     category_orders = _resolve_orders(
-        plot_data, start, [color, facet_col, facet_row], orders
+        frame, start, [color, facet_col, facet_row], orders
     )
     category_orders = {k: v for k, v in category_orders.items() if v}
-    _apply_orders(plot_data, category_orders)
+    full = frame.copy()
+    _apply_orders(full, category_orders)
+    for col in orders or {}:  # Values left out of a custom order are left out.
+        if col in full.columns:
+            full = full[full[col].notna()]
+    plot_data = _sample(full, max_rows, seed, result)
     size_param = None
     if size is not None:
         if size not in plot_data.columns or not pd.api.types.is_numeric_dtype(
@@ -1978,8 +2155,7 @@ def scatter(
                 "size_not_numeric",
             )
         else:
-            if plot_data[size].isna().any():
-                plot_data = plot_data.dropna(subset=[size])
+            plot_data = plot_data.dropna(subset=[size]).copy()
             if (plot_data[size] < 0).any():
                 plot_data[size] = plot_data[size].abs()
             if size_scale == "Min-Max Normalize":
@@ -2014,6 +2190,10 @@ def scatter(
         size_param if size_param is not None else np.full(len(plot_data), 1)
     )
     kwargs["size_max"] = size_max
+    if marginal_x:
+        kwargs["marginal_x"] = marginal_x
+    if marginal_y:
+        kwargs["marginal_y"] = marginal_y
     if z is not None:
         ignored = [
             label
@@ -2045,33 +2225,160 @@ def scatter(
         )
     else:
         fig = px.scatter(**kwargs)
-        if rug:
+        point_types = ("scatter", "scattergl")
+        if not points:  # Keep the grid (facets, margins), drop the markers.
+            fig.data = [t for t in fig.data if t.type not in point_types]
+        else:
+            # Under contours the points step back so the contours lead.
+            dim = (
+                CONTOUR_POINT_DIM if density in ("Contours", "Filled contours") else 1.0
+            )
+            for trace in fig.data:
+                if trace.type not in point_types:
+                    continue
+                if fade:
+                    _fade(trace)
+                if dim < 1:
+                    alpha = trace.marker.opacity
+                    alpha = opacity if alpha is None else alpha
+                    alpha = np.asarray(alpha) * dim if fade else alpha * dim
+                    # Smaller too: px sizes by area, so scale sizeref by the square.
+                    sizeref = (trace.marker.sizeref or 1) / CONTOUR_POINT_SHRINK**2
+                    trace.update(marker=dict(opacity=alpha, sizeref=sizeref))
+        groups = _groups(full, color, category_orders, PALETTE_)
+        panels = _layer_panels(full, facet_col, facet_row, category_orders, margins)
+        layered = []
+        if density:
+            if density == "2D histogram" and color:
+                result.note(
+                    "info",
+                    "The 2D histogram counts every row together; the colours apply to "
+                    "the points, contours and fits.",
+                    "hist_ignores_color",
+                )
+            legend_done = set()
+            for row, col, subset in panels:
+                for trace in _density_traces(
+                    subset, x, y, density, counts, groups, color, show_legend=not points
+                ):
+                    trace.showlegend = (
+                        trace.showlegend and trace.name not in legend_done
+                    )
+                    legend_done.add(trace.name)
+                    fig.add_trace(trace, row=row, col=col)
+                    layered.append(fig.data[-1])
+            if density == "2D histogram":
+                fig.update_layout(
+                    coloraxis=dict(
+                        colorscale=px.colors.sequential.Viridis,
+                        colorbar=dict(title="count" if counts else "density"),
+                    )
+                )
+        stats_rows = []
+        if methods:
+            fit_groups = (
+                groups
+                if (per_color and color)
+                else [(None, OVERALL_FIT_COLOR if color else PALETTE_[0])]
+            )
+            legend_done = set()
+            try:
+                for row, col, subset in panels:
+                    for value, hue in fit_groups:
+                        part = (
+                            subset[subset[color] == value]
+                            if value is not None
+                            else subset
+                        )
+                        pairs = part[[x, y]].dropna()
+                        if pairs.empty:
+                            continue
+                        label = (
+                            str(value)
+                            if value is not None
+                            else ("All rows" if color else "Data")
+                        )
+                        xs = pairs[x].to_numpy(dtype=float)
+                        ys = pairs[y].to_numpy(dtype=float)
+                        first = label not in legend_done
+                        legend_done.add(label)
+                        for trace in _fit_traces(
+                            xs,
+                            ys,
+                            hue,
+                            label,
+                            methods,
+                            order,
+                            ci_level or 95,
+                            lowess_frac,
+                            showlegend=first,
+                        ):
+                            if ci_level is None and trace.fill == "toself":
+                                continue  # No band.
+                            fig.add_trace(trace, row=row, col=col)
+                        stats = regression_stats(pairs, x, y, order)
+                        if stats is not None:
+                            keys = {}
+                            if facet_row:
+                                keys[facet_row] = subset[facet_row].iloc[0]
+                            if facet_col:
+                                keys[facet_col] = subset[facet_col].iloc[0]
+                            if value is not None:
+                                keys[color] = value
+                            stats_rows.append({**keys, **stats})
+            except ValueError as exc:
+                raise EDALensError(str(exc)) from exc
+            result.tables["summary"] = pd.DataFrame(stats_rows)
+        if layered:  # Densities under the points and fits.
+            others = [t for t in fig.data if all(t is not d for d in layered)]
+            fig.data = tuple(layered) + tuple(others)
+        if rug and not margins:
             add_panel_rugs(
                 fig,
-                plot_data,
+                plot_data if points else full,
                 x,
                 y,
-                color,
+                color if (points or density not in (None, "2D histogram")) else None,
                 facet_col,
                 facet_row,
                 category_orders,
                 PALETTE_,
             )
+        if methods and "Polynomial" in methods and ci_level:
+            fig.update_layout(
+                title=f"{y} against {x}, with {ci_level:g}% confidence bands"
+            )
+        if margins:
+            fig.update_layout(barmode="overlay")
     result.figures["chart"] = fig
-    shown = {
-        k: v for k, v in kwargs.items() if k not in ("data_frame", "width", "height")
+    layers = {
+        "points": bool(points),
+        "density": density,
+        "fit": tuple(methods),
+        "margins": (marginal_x, marginal_y),
     }
-    if not isinstance(shown.get("size"), str):  # No Size column: equal markers.
-        shown.pop("size", None)
-        shown.pop("size_max", None)
-    elif shown["size"] == "size_for_plot":
-        shown["size"] = size
     result.values.update(
         code=_code("scatter", params, _defaults(scatter)),
         category_orders=category_orders,
-        px_kwargs=shown,
+        layers=layers,
+        points_drawn=len(plot_data) if points else 0,
     )
+    if points and not density and not methods:  # Plotly Express draws it in one call.
+        shown = {
+            k: v
+            for k, v in kwargs.items()
+            if k not in ("data_frame", "width", "height")
+        }
+        if not isinstance(shown.get("size"), str):  # No Size column: equal markers.
+            shown.pop("size", None)
+            shown.pop("size_max", None)
+        elif shown["size"] == "size_for_plot":
+            shown["size"] = size
+        result.values["px_kwargs"] = shown
     return result
+
+
+_scatter = scatter  # density2d's ``scatter`` option shadows the name.
 
 
 def density2d(
@@ -2095,139 +2402,31 @@ def density2d(
 ) -> Result:
     """The joint distribution of ``x`` and ``y``: "hist" (a 2D histogram; ``counts`` instead
     of density) or "kde" contours per color (``scatter``: the points, faded where sparse;
-    ``gradient``: contours filled as a heatmap). ``rug``: ticks for every value."""
-    params = dict(
-        x=x,
-        y=y,
+    ``gradient``: filled contours). ``rug``: ticks for every value.
+
+    A shortcut for :func:`scatter` with the Density layer on and no points."""
+    kind = _choice("kind", kind, {"hist": "hist", "kde": "kde"})
+    show_points = bool(scatter) and kind == "kde"
+    result = _scatter(
+        data,
+        x,
+        y,
         color=color,
         facet_col=facet_col,
         facet_row=facet_row,
-        kind=kind,
+        points=show_points,
+        fade=show_points,
+        density="hist" if kind == "hist" else ("filled" if gradient else "contours"),
         counts=counts,
         rug=rug,
-        scatter=scatter,
-        gradient=gradient,
         orders=orders,
         palette=palette,
         max_rows=max_rows,
         seed=seed,
         strict=strict,
     )
-    frame, start = _frame(data)
-    check_mapping(
-        "density 2",
-        frame,
-        strict,
-        x=x,
-        y=y,
-        color=color,
-        facet_col=facet_col,
-        facet_row=facet_row,
-    )
-    kind = _choice("kind", kind, {"hist": "hist", "kde": "kde"})
-    PALETTE_ = _palette(palette)
-    result = Result("viz.density2d", f"Density of {x} and {y}", params=params)
-    plot_data = _sample(frame, max_rows, seed, result)
-    var_x, var_y, hue_var = x, y, color if color else "None"
-    category_orders = _resolve_orders(
-        plot_data, start, [x, y, color, facet_col, facet_row], orders
-    )
-    _apply_orders(plot_data, category_orders)
-    show_scatter = bool(scatter) and kind == "kde"
-    gradient_alpha = bool(gradient) and kind == "kde"
-    if kind == "hist":
-        fig = px.density_heatmap(
-            plot_data,
-            x=var_x,
-            y=var_y,
-            facet_col=facet_col,
-            facet_row=facet_row,
-            # A list, not 'Viridis': px builds the rug's colour from the scale and fails on the name.
-            color_continuous_scale=px.colors.sequential.Viridis,
-            histnorm=None if counts else "probability density",
-            width=800,
-            height=600,
-            category_orders=category_orders,
-        )
-    else:
-        fig = px.density_contour(
-            plot_data,
-            x=var_x,
-            y=var_y,
-            color=color,
-            facet_col=facet_col,
-            facet_row=facet_row,
-            color_discrete_sequence=PALETTE_,
-            width=800,
-            height=600,
-            category_orders=category_orders,
-        )
-        fig.update_layout(coloraxis_showscale=False)
-        if gradient_alpha:
-            for trace in fig.data:
-                if hasattr(trace, "contours"):
-                    trace.update(
-                        contours=dict(coloring="heatmap"),
-                        showscale=False,
-                        showlegend=False,
-                    )
-        if show_scatter:
-            sub_scatter = plot_data.dropna(subset=[var_x, var_y])
-            if not sub_scatter.empty:
-                scatter_fig = px.scatter(
-                    sub_scatter,
-                    x=var_x,
-                    y=var_y,
-                    color=color,
-                    facet_col=facet_col,
-                    facet_row=facet_row,
-                    color_discrete_sequence=PALETTE_,
-                    category_orders=category_orders,
-                )
-                existing = {trace.name for trace in fig.data}
-                for trace in scatter_fig.data:
-                    if "x" in trace and trace.x is not None and len(trace.x) > 2:
-                        coords = np.vstack(
-                            [
-                                np.array(trace.x, dtype=float),
-                                np.array(trace.y, dtype=float),
-                            ]
-                        )
-                        try:
-                            point_density = gaussian_kde(coords)(coords)
-                            alpha = 0.15 + 0.7 * (
-                                point_density - point_density.min()
-                            ) / (point_density.max() - point_density.min() + 1e-9)
-                        except Exception:  # Points on a line have no 2D density.
-                            alpha = 0.5
-                        show_legend = trace.name not in existing
-                        existing.add(trace.name)
-                        trace.update(
-                            marker=dict(size=4, opacity=alpha), showlegend=show_legend
-                        )
-                    fig.add_trace(trace)
-    if rug:
-        add_panel_rugs(
-            fig,
-            plot_data,
-            var_x,
-            var_y,
-            None if kind == "hist" else hue_var,
-            facet_col,
-            facet_row,
-            category_orders,
-            PALETTE_,
-        )
-    result.figures["chart"] = fig
-    result.values.update(
-        code=_code("density2d", params, _defaults(density2d)),
-        category_orders=category_orders,
-    )
+    result.tool, result.title = "viz.density2d", f"Density of {x} and {y}"
     return result
-
-
-FIT_METHOD_IDS = {m.lower(): m for m in FIT_METHODS}
-MARGINAL_IDS = {m: m for m in MARGINAL_KINDS}
 
 
 def regression(
@@ -2256,117 +2455,34 @@ def regression(
     ``ci`` band) and/or "lowess" (``lowess_frac``: the smoothing span). ``per_color``: a fit
     per color. Without facets, marginal plots ("rug", "histogram", "box", "violin";
     ``marginal_y="same"`` copies ``marginal_x``); with facets, ``rug`` ticks in each panel.
-    The OLS results of each panel and color are ``table("summary")``."""
-    params = dict(
-        x=x,
-        y=y,
+    The OLS results of each panel and color are ``table("summary")``.
+
+    A shortcut for :func:`scatter` with the Fit layer on."""
+    methods = [methods] if isinstance(methods, str) else list(methods or ())
+    if not methods:
+        raise EDALensError("Choose at least one fit method: polynomial or lowess.")
+    result = _scatter(
+        data,
+        x,
+        y,
         color=color,
         facet_col=facet_col,
         facet_row=facet_row,
-        methods=methods,
+        fit=tuple(methods),
         order=order,
         ci=ci,
         lowess_frac=lowess_frac,
-        rug=rug,
+        per_color=per_color,
         marginal_x=marginal_x,
         marginal_y=marginal_y,
-        per_color=per_color,
+        rug=rug,
         orders=orders,
         palette=palette,
         max_rows=max_rows,
         seed=seed,
         strict=strict,
     )
-    frame, start = _frame(data)
-    check_mapping(
-        "regression",
-        frame,
-        strict,
-        x=x,
-        y=y,
-        color=color,
-        facet_col=facet_col,
-        facet_row=facet_row,
-    )
-    methods = [
-        _choice("method", m, FIT_METHOD_IDS)
-        for m in ([methods] if isinstance(methods, str) else methods)
-    ]
-    ci_level = ci * 100 if ci <= 1 else ci
-    PALETTE_ = _palette(palette)
-    faceted = bool(facet_col or facet_row)
-    if faceted:
-        marginal_x = marginal_y = None
-    else:
-        marginal_x = (
-            None
-            if marginal_x in (None, "none", "None")
-            else _choice("marginal_x", marginal_x, MARGINAL_IDS)
-        )
-        marginal_y = (
-            marginal_x
-            if marginal_y == "same"
-            else (
-                None
-                if marginal_y in (None, "none", "None")
-                else _choice("marginal_y", marginal_y, MARGINAL_IDS)
-            )
-        )
-    result = Result("viz.regression", f"Regression of {y} on {x}", params=params)
-    reg_data = _sample(frame, max_rows, seed, result)
-    reg_orders = _resolve_orders(reg_data, start, [color, facet_col, facet_row], orders)
-    _apply_orders(reg_data, reg_orders)
-    for name in reg_orders:  # Values left out of a custom order are left out.
-        reg_data = reg_data[reg_data[name].notna()]
-    fit_hue = color if per_color and color else None
-    try:
-        if faceted:
-            fig, table = facet_regression(
-                reg_data,
-                x,
-                y,
-                hue=fit_hue,
-                facet_col=facet_col,
-                facet_row=facet_row,
-                methods=methods,
-                order=order,
-                ci_level=ci_level,
-                lowess_frac=lowess_frac,
-                palette=PALETTE_,
-                category_orders=reg_orders,
-                rug=bool(rug),
-            )
-        else:
-            fig = regression_figure(
-                reg_data,
-                x,
-                y,
-                hue=fit_hue,
-                methods=methods,
-                order=order,
-                ci_level=ci_level,
-                lowess_frac=lowess_frac,
-                marginal_x=marginal_x,
-                marginal_y=marginal_y,
-                palette=PALETTE_,
-            )
-            _, table = facet_regression(
-                reg_data,
-                x,
-                y,
-                hue=fit_hue,
-                methods=["Polynomial"],
-                order=order,
-                category_orders=reg_orders,
-            )
-    except ValueError as exc:
-        raise EDALensError(str(exc)) from exc
-    result.figures["chart"] = fig
-    result.tables["summary"] = table
-    result.values.update(
-        code=_code("regression", params, _defaults(regression)),
-        category_orders=reg_orders,
-    )
+    result.tool, result.title = "viz.regression", f"Regression of {y} on {x}"
     return result
 
 

@@ -286,6 +286,25 @@ def test_profiles_box_and_line():
     assert len(line.table("summary")) == 7 and line.figure().data[0].name == "Median"
 
 
+def test_profiles_draw_every_variable_in_the_chosen_layout():
+    s = ts.prepare(three_series(), variables=["a", "b", "c"])
+    panels = ts.profiles(s, unit="month")
+    assert list(panels.figures) == ["chart"]
+    assert [t.name for t in panels.figure().data] == ["a", "b", "c"]
+    assert {t.type for t in panels.figure().data} == {"box"}
+    tabs = ts.profiles(s, unit="month", layout="separate")
+    assert list(tabs.figures) == ["a", "b", "c"]
+    line = ts.profiles(s, unit="weekday", kind="line", layout="overlay")
+    assert (
+        len(line.figure().data) == 9
+    )  # A line and two dotted ±1 SD lines per variable.
+    summary = line.table("summary")
+    assert list(summary.columns) == ["variable", "profile", "value", "std"]
+    assert len(summary) == 3 * 7
+    one = ts.profiles(s, variable="b")
+    assert list(one.figures) == ["profile"] and one.title == "Temporal Profiles of b"
+
+
 def test_decomposition_has_the_four_components_and_a_correlogram():
     r = ts.decompose(three_series(), variables="c", period=30)
     assert list(r.table("components").columns) == [

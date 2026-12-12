@@ -643,16 +643,22 @@ def profiles(
     kind: str = "box",
     agg: str = "mean",
     variable: Optional[str] = None,
+    layout: str = "panels",
+    same_y: bool = False,
     **prepare_kwargs,
 ) -> Result:
-    """One variable by hour of day, day of week, month, quarter or year: boxes, or a
-    line of ``agg`` per period with ±1 SD. Uses the dates as recorded."""
+    """Each variable by hour of day, day of week, month, quarter or year: boxes, or a
+    line of ``agg`` per period with ±1 SD. Uses the dates as recorded.
+
+    ``variable`` draws only that one; by default every prepared variable is drawn, in
+    ``layout`` (tabs, a panel each, or one chart) as the other tools do."""
     s = _series(series, prepare_kwargs)
     unit = _choice("unit", unit, tuple(PROFILE_UNITS))
     kind = _choice("kind", kind, ("box", "line"))
     agg = _choice("agg", agg, PROFILE_AGGREGATIONS)
-    col = _variable(s, variable)
-    frame = s.raw[[col]].copy()
+    layout, same_y = _layout(layout, same_y)
+    names = [_variable(s, variable)] if variable is not None else list(s.variables)
+    frame = s.raw[names].copy()
     index = frame.index
     frame["profile"] = {
         "hour": index.hour,
@@ -661,23 +667,50 @@ def profiles(
         "quarter": index.quarter,
         "year": index.year,
     }[unit]
+    title = (
+        f"Temporal Profiles of {names[0]}"
+        if len(names) == 1
+        else f"Temporal Profiles of {', '.join(map(str, names))}"
+    )
     result = _base(
         "profiles",
-        f"Temporal Profiles of {col}",
+        title,
         s,
         unit=unit,
         kind=kind,
         agg=agg,
-        variable=col,
+        variable=variable,
+        layout=layout,
+        same_y=same_y,
     )
-    summary = frame.groupby("profile")[col].agg([agg, "std"])
-    summary.columns = ["value", "std"]
-    result.tables["summary"] = summary
+    summaries = {}
+    for col in names:
+        summary = frame.groupby("profile")[col].agg([agg, "std"])
+        summary.columns = ["value", "std"]
+        summaries[col] = summary
     label = PROFILE_UNITS[unit]
-    result.figures["profile"] = (
-        figs.profile_box_figure(frame, col, label)
-        if kind == "box"
-        else figs.profile_line_figure(summary, col, label, agg.capitalize())
+    if len(names) == 1:
+        col = names[0]
+        result.tables["summary"] = summaries[col]
+        result.figures["profile"] = (
+            figs.profile_box_figure(frame, col, label)
+            if kind == "box"
+            else figs.profile_line_figure(summaries[col], col, label, agg.capitalize())
+        )
+        return result
+    result.tables["summary"] = pd.concat(summaries, names=["variable"]).reset_index()
+    result.figures = _arrange(
+        names,
+        layout,
+        same_y,
+        lambda col: (
+            figs.profile_box_figure(frame, col, label)
+            if kind == "box"
+            else figs.profile_line_figure(summaries[col], col, label, agg.capitalize())
+        ),
+        lambda facets, same: figs.profiles_figure(
+            frame, summaries, names, label, kind, agg.capitalize(), facets, same
+        ),
     )
     return result
 

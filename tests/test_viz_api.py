@@ -64,7 +64,9 @@ def test_each_tool_returns_a_result_with_a_chart_and_code(plot):
     result = spec.func(frame(), **CALLS[plot])
     assert isinstance(result, Result) and result.tool == f"viz.{spec.tool}"
     assert isinstance(result.figure("chart"), go.Figure) and result.figure().data
-    assert f"eda.viz.{spec.tool}(df" in result.values["code"]
+    # density2d and regression are shortcuts for scatter: their code shows the scatter call.
+    tool = "scatter" if spec.tool in ("density2d", "regression") else spec.tool
+    assert f"eda.viz.{tool}(df" in result.values["code"]
 
 
 @pytest.mark.parametrize("plot", list(viz.PLOTS))
@@ -323,7 +325,10 @@ def test_the_page_draws_every_plot_with_its_code(plot):
     assert not app.exception, app.exception
     assert app.get("plotly_chart"), [w.value for w in app.warning]
     codes = [c.value for c in app.code]
-    assert any(f"eda.viz.{viz.PLOTS[plot].tool}(df" in c for c in codes), codes
+    # Density 2 and regression open as scatter with their layer on.
+    layer = {"density 2": "density='hist'", "regression": "fit='polynomial'"}.get(plot)
+    tool = "scatter" if layer else viz.PLOTS[plot].tool
+    assert any(f"eda.viz.{tool}(df" in c and (layer or "") in c for c in codes), codes
 
 
 def test_the_page_offers_plotly_code_too_where_it_has_it():
@@ -396,3 +401,143 @@ def test_a_family_offers_only_its_plots():
     plot = next(s for s in app.selectbox if s.label == "Plot")
     assert list(plot.options) == ["📈 lineplot", "🕯️ candlestick", "🌊 waterfall"]
     assert not app.exception and app.get("plotly_chart")
+
+
+# -- scatter's layers ------------------------------------------------------------------------
+def _types(result):
+    return [t.type for t in result.figure().data]
+
+
+def test_scatter_combines_sized_points_with_a_fit_per_colour():
+    r = viz.scatter(
+        frame(), x="tip", y="bill", color="sex", size="party", fit="polynomial", order=2
+    )
+    names = [t.name for t in r.figure().data]
+    assert {"M", "F"} <= set(names)  # The points, one trace per colour.
+    assert sum(str(n).startswith("Fit (order 2)") for n in names) == 2
+    assert len(r.table("summary")) == 2 and "Adj. R²" in r.table("summary")
+    assert r.values["layers"] == {
+        "points": True,
+        "density": None,
+        "fit": ("Polynomial",),
+        "margins": (None, None),
+    }
+    assert "px_kwargs" not in r.values  # Plotly Express cannot draw the fit's band.
+
+
+def test_scatter_draws_contours_under_faded_points_with_one_overall_lowess():
+    r = viz.scatter(
+        frame(),
+        x="tip",
+        y="bill",
+        color="sex",
+        density="contours",
+        fade=True,
+        fit="lowess",
+        per_color=False,
+    )
+    types = _types(r)
+    assert types[:2] == ["histogram2dcontour"] * 2  # Under the points.
+    assert [t.name for t in r.figure().data][-1] == "LOWESS (frac 0.66): All rows"
+    faded = [t for t in r.figure().data if t.type == "scatter" and t.mode == "markers"]
+    assert faded and not np.isscalar(faded[0].marker.opacity)
+
+
+def test_scatter_can_be_a_pure_2d_histogram_with_margins():
+    r = viz.scatter(
+        frame(), x="tip", y="bill", points=False, density="hist", marginal_x="histogram"
+    )
+    types = _types(r)
+    assert types.count("histogram2d") == 1 and "scatter" not in types
+    assert types.count("histogram") == 2  # X and Y margins.
+    assert r.values["points_drawn"] == 0
+
+
+def test_scatter_moves_margins_to_rugs_beside_facets_and_drops_layers_in_3d():
+    r = viz.scatter(frame(), x="tip", y="bill", facet_col="day", marginal_x="box")
+    assert [n.code for n in r.notes] == ["margins_need_no_facets"]
+    assert any(str(t.name).endswith(" rug") for t in r.figure().data)
+    r3 = viz.scatter(
+        frame(), x="tip", y="bill", z="party", fit="polynomial", density="contours"
+    )
+    assert [n.code for n in r3.notes] == ["layers_off_in_3d"] and _types(r3) == [
+        "scatter3d"
+    ]
+
+
+def test_scatter_fits_every_row_but_samples_the_points():
+    data = frame(400)
+    r = viz.scatter(data, x="tip", y="bill", fit="polynomial", max_rows=100)
+    assert r.values["points_drawn"] == 100
+    assert r.table("summary")["n"].iloc[0] == len(data.dropna(subset=["tip", "bill"]))
+    assert "sampled" in [n.code for n in r.notes]
+
+
+def test_scatter_rejects_nothing_to_draw_and_a_bad_order():
+    with pytest.raises(EDALensError, match="Nothing to draw"):
+        viz.scatter(frame(), x="tip", y="bill", points=False)
+    with pytest.raises(EDALensError, match="order must be 1, 2 or 3"):
+        viz.scatter(frame(), x="tip", y="bill", fit="polynomial", order=4)
+
+
+def test_shortcuts_are_scatter_with_layers():
+    data = frame()
+    reg = viz.regression(
+        data, x="bill", y="tip", color="sex", methods=("polynomial", "lowess")
+    )
+    same = viz.scatter(
+        data, x="bill", y="tip", color="sex", fit=("polynomial", "lowess")
+    )
+    assert reg.tool == "viz.regression" and _types(reg) == _types(same)
+    pd.testing.assert_frame_equal(reg.table("summary"), same.table("summary"))
+    kde = viz.density2d(
+        data, x="tip", y="bill", kind="kde", scatter=True, gradient=True
+    )
+    assert (
+        kde.values["layers"]["density"] == "Filled contours"
+        and kde.values["layers"]["points"]
+    )
+    assert (
+        viz.density2d(data, x="tip", y="bill").values["layers"]["density"]
+        == "2D histogram"
+    )
+
+
+def test_scatter_shortcuts_switch_its_layers_and_the_dropdown_drops_merged_plots():
+    app = page("scatter")
+    assert "density 2" not in app.selectbox(key="_plot_type_selector").options
+    assert "regression" not in app.selectbox(key="_plot_type_selector").options
+    app.button(key="scatter_preset_Trend").click().run()
+    assert not app.exception
+    assert any("fit='polynomial'" in c.value for c in app.code)
+    assert app.dataframe  # The regression table.
+    app.button(key="scatter_preset_Density").click().run()
+    assert any("points=False, density='hist'" in c.value for c in app.code)
+    app.button(key="scatter_preset_Points").click().run()
+    assert any(
+        "eda.viz.scatter(df, x='tip', y='bill', color='sex')" in c.value
+        for c in app.code
+    )
+
+
+def test_points_step_back_under_contours():
+    def alpha(**kw):
+        r = viz.scatter(frame(), x="tip", y="bill", color="sex", opacity=0.8, **kw)
+        return np.max(
+            next(t for t in r.figure().data if t.type == "scatter").marker.opacity
+        )
+
+    assert alpha() == 0.8 and alpha(density="hist") == 0.8
+    assert alpha(density="contours") == pytest.approx(0.8 * viz.CONTOUR_POINT_DIM)
+    assert alpha(density="filled", fade=True) < 0.3
+
+
+def test_points_get_smaller_under_contours():
+    def sizeref(**kw):
+        r = viz.scatter(frame(), x="tip", y="bill", **kw)
+        return next(t for t in r.figure().data if t.type == "scatter").marker.sizeref
+
+    assert sizeref(density="contours") == pytest.approx(
+        sizeref() / viz.CONTOUR_POINT_SHRINK**2
+    )
+    assert sizeref(density="hist") == sizeref()

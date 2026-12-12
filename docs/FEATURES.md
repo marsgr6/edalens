@@ -86,14 +86,12 @@ sidebar to allow any column in any role.
 | lineplot | Trends across an ordered X (categories, dates or numbers) | Mean/Median/Sum/Min/Max per X step or raw values; date X on a time axis (grouped by week/month/quarter/year); CI or SD as a band or error bars; line style/width by column |
 | histogram | One numeric distribution | layer/dodge/stack, count/probability/percent/density, bars/step; **Common Norm** normalizes all colors of a panel together (each color's area is its share) instead of each on its own |
 | density 1 | Smoothed 1-D distribution (KDE) | layer/stack, cumulative, Common Norm (each curve's area is its share of the panel), rug (per color, in every facet panel) |
-| density 2 | Joint distribution of two numerics | 2-D histogram (density or counts) or KDE contours; optional rug on both axes, in every facet panel |
-| scatter | Two numerics, or three in 3D | Symbol by category, size by numeric (min-max enhance); rug on both axes, in every facet panel. **3D Scatter** adds a Z variable (rotatable; colour, symbol, size and opacity still apply; facets are not available in 3D) with optional projections onto the walls |
+| scatter | Two numerics in layers, or three in 3D | **Shortcuts**: Points, Density (the former density 2) and Trend (the former regression) set the layers in one click. **Points**: symbol by category, size by numeric (min-max enhance), opacity, fade where sparse; can be turned off. **Density** (every row): 2-D histogram (density or counts, all colours together) or contours / filled contours per colour. **Fit** (every row): Polynomial (order 1–3, CI 68/90/95/99 % or no band) and/or LOWESS (smoothing fraction), per colour or one for all rows; a table gives the OLS fit of each panel and colour (n, intercept, slope (SE), r, R², p-value; polynomials: coefficients, R², adjusted R², F-test p-value) and can be added to the report. **Margins**: rug, histogram, box or violin (the Y marginal defaults to the X choice); with facets, rug ticks in every panel instead. **3D Scatter** adds a Z variable (rotatable; points only; facets are not available in 3D) with optional projections onto the walls |
 | catplot | Numeric vs category, every point | strip or swarm |
 | missingno | Missing-data structure | matrix, bars, heatmap (nullity correlation), dendrogram |
 | correlation | Correlation matrix of numerics | — |
 | clustermap | Correlation matrix reordered by hierarchical clustering | z-score / standard scale |
 | pairplot | Scatter matrix with KDE diagonals | — |
-| regression | Scatter + fitted line(s) | Fit methods: Polynomial (order 1–3, CI 68/90/95/99 %) and/or LOWESS (adjustable smoothing fraction, no CI; dashed when shown with the polynomial). Optional marginal plots: rug, histogram, box or violin, one per hue group (box/violin panels grow with the number of groups and show outliers as jittered points); the Y marginal defaults to the X choice and can be changed or turned off. **Facets**: one panel per facet value, each with its own fits per color (and an optional rug; marginal plots are not combined with facets). A table under the plot gives the OLS fit of each panel and color: n, intercept, slope (SE), r, R² and p-value (polynomials: coefficients, R², adjusted R², F-test p-value), and can be added to the report |
 | heatmap | Numeric columns × observations (X = None), or category × numeric | Colormap choice. Numeric mode: pick columns (non-numeric ones are ignored), scale each column (None / Z-score / Min-max; hover shows original values), order observations (original, sort by a column, or hierarchical clustering up to 5,000 rows), cluster columns, variables on the Y or X axis |
 | ridges | Stacked densities by category or column | Falls back to numeric ridges with > 100 categories |
 | candlestick | Open/high/low/close per X step (prices, or the range of any measure per day, week, month…) | Candles from **one value column** (first, highest, lowest and last value of each step) or from existing Open/High/Low/Close columns; range slider. X text that parses as dates is plotted in date order (Day First option for 05/01/2023-style dates) |
@@ -114,9 +112,10 @@ recreates the chart from the processed CSV, with the same columns, settings and
 category orders; finishing touches EDALens adds (bar labels, step outlines, mean
 markers) are noted in comments.
 
-Scatter, catplot, pairplot, regression and density 2 draw a random sample of
-50,000 rows when the data is larger, so the browser stays responsive; tick **Use
-all rows** in the sidebar to draw every row.
+Catplot and pairplot draw a random sample of 50,000 rows when the data is
+larger, so the browser stays responsive, and scatter draws that many points (its
+densities and fits use every row); tick **Use all rows** in the sidebar to draw
+every row.
 
 Facet Col and Facet Row apply to bars, boxes, lineplot, histogram, both
 densities, scatter (2D) and catplot; other plots say so when a facet is set.
@@ -206,5 +205,5 @@ From [marsgr6/r-scripts › data/viz_data](https://github.com/marsgr6/r-scripts/
 | Dataset | Good for |
 |---|---|
 | `Tips.csv` | bars, boxes, ridges, histograms, densities, scatter, catplot |
-| `Penguins.csv` | missingno, clustermap, pairplot, regression |
+| `Penguins.csv` | missingno, clustermap, pairplot, scatter with fits |
 | `ts_data_precipitation.csv` | time-series bars/lines (keep `FECHA`), numeric ridges and heatmaps, the Time Series page |

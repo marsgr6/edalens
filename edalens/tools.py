@@ -125,14 +125,8 @@ def _layout_options():
     )
 
 
-def _variable():
-    return Option(
-        "variable",
-        "column",
-        None,
-        columns="numeric",
-        help="The variable (None: the first one).",
-    )
+def _variable(help="The variable (None: the first one)."):
+    return Option("variable", "column", None, columns="numeric", help=help)
 
 
 AGG_LABELS = {a: a.capitalize() for a in ts.PROFILE_AGGREGATIONS}
@@ -274,7 +268,8 @@ for _tool in (
                 AGG_LABELS,
                 when=lambda v: v.get("kind") == "line",
             ),
-            _variable(),
+            _variable("The variable (None: every prepared variable)."),
+            *_layout_options(),
         ),
     ),
     Tool(
@@ -670,6 +665,19 @@ def _common(sampled=False, palette=True):
     return tuple(options)
 
 
+def _flat(values) -> bool:
+    """Scatter's 2D layers: not in 3D."""
+    return values.get("z") is None
+
+
+def _has_fit(method):
+    def shown(values):
+        fit = values.get("fit")
+        return fit == method or (isinstance(fit, (tuple, list)) and method in fit)
+
+    return shown
+
+
 def _ids(mapping):
     return tuple(mapping), dict(mapping)
 
@@ -924,18 +932,113 @@ for _tool in (
             _col("size", "numeric"),
             _col("style", "categorical", help="Marker symbol per value."),
             _col("z", "numeric", help="A third axis: a 3D scatter."),
-            Option("opacity", "float", 0.8, range=(0.0, 1.0, 0.01)),
-            Option("size_max", "int", 10, range=(5, 100, 5)),
+            Option("points", "bool", True, help="Draw the points."),
+            Option(
+                "opacity",
+                "float",
+                0.8,
+                range=(0.0, 1.0, 0.01),
+                when=lambda v: v.get("points", True),
+            ),
+            Option(
+                "size_max",
+                "int",
+                10,
+                range=(5, 100, 5),
+                when=lambda v: v.get("points", True),
+            ),
             Option(
                 "size_scale",
                 "choice",
                 "none",
-                ("none", "minmax"),
-                {"none": "None", "minmax": "Min-Max Normalize"},
-                when=lambda v: v.get("size") is not None,
+                *_ids(viz.SIZE_SCALE_IDS),
+                when=lambda v: v.get("points", True) and v.get("size") is not None,
             ),
-            Option("rug", "bool", False, when=lambda v: v.get("z") is None),
+            Option(
+                "fade",
+                "bool",
+                False,
+                help="Fade points where they are sparse.",
+                when=lambda v: v.get("points", True) and v.get("z") is None,
+            ),
             Option("projections", "bool", False, when=lambda v: v.get("z") is not None),
+            Option(
+                "density",
+                "choice",
+                None,
+                (None, *viz.DENSITY_IDS),
+                {None: "None", **viz.DENSITY_IDS},
+                help="A 2D histogram of every row, or contours per colour.",
+                when=_flat,
+            ),
+            Option(
+                "counts",
+                "bool",
+                False,
+                help="Counts instead of density.",
+                when=lambda v: v.get("density") == "hist",
+            ),
+            Option(
+                "fit",
+                "choice",
+                None,
+                (None, "polynomial", "lowess", ("polynomial", "lowess")),
+                {
+                    None: "None",
+                    "polynomial": "Polynomial",
+                    "lowess": "LOWESS",
+                    ("polynomial", "lowess"): "Polynomial and LOWESS",
+                },
+                help="Fitted lines, on every row.",
+                when=_flat,
+            ),
+            Option("order", "int", 1, range=(1, 3, 1), when=_has_fit("polynomial")),
+            Option(
+                "ci",
+                "choice",
+                0.95,
+                (None, 0.68, 0.90, 0.95, 0.99),
+                {None: "No band", 0.68: "68%", 0.90: "90%", 0.95: "95%", 0.99: "99%"},
+                when=_has_fit("polynomial"),
+            ),
+            Option(
+                "lowess_frac",
+                "float",
+                0.66,
+                range=(0.05, 1.0, 0.01),
+                when=_has_fit("lowess"),
+            ),
+            Option(
+                "per_color",
+                "bool",
+                True,
+                help="A fit per colour (off: one for all rows).",
+                when=lambda v: v.get("fit") is not None and v.get("color") is not None,
+            ),
+            Option(
+                "marginal_x",
+                "choice",
+                None,
+                (None, *viz.MARGINAL_IDS),
+                {None: "None"},
+                when=lambda v: _flat(v)
+                and not (v.get("facet_col") or v.get("facet_row")),
+            ),
+            Option(
+                "marginal_y",
+                "choice",
+                "same",
+                ("same", None, *viz.MARGINAL_IDS),
+                {"same": "Same as X", None: "None"},
+                when=lambda v: v.get("marginal_x") is not None,
+            ),
+            Option(
+                "rug",
+                "bool",
+                False,
+                help="Ticks for every value, in each panel.",
+                when=_flat,
+            ),
             *_common(sampled=True),
         ),
     ),

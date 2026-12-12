@@ -356,6 +356,62 @@ def test_other_sections_use_the_load_data_dataset_and_follow_its_changes(monkeyp
     assert not app.exception and len(app.session_state["df"]) == 50
 
 
+def time_series_or_home():
+    """Time Series, or another page (its widgets are then gone, as after a visit to Home)."""
+    import streamlit as st
+
+    from edalens.views.time_series import time_series_analysis
+
+    if st.session_state.get("on_home"):
+        st.write("Home")
+    else:
+        time_series_analysis()
+
+
+def test_data_read_on_this_page_outlives_a_visit_to_home(monkeypatch):
+    import requests
+
+    class Response:
+        content = monthly_csv(years=3)  # 36 months; Home has 96.
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    app = AppTest.from_function(time_series_or_home, default_timeout=60)
+    app.session_state["filtered_df"] = monthly_frame()
+    app.session_state["data_loaded"] = True
+    app.session_state["data_version"] = 1
+    app.run()
+    assert len(app.session_state["df"]) == 96  # Home's data by default.
+    next(r for r in app.radio if r.label == "Select data source").set_value(
+        "GitHub Link"
+    ).run()
+    app.text_input(key="ts_github_url").input(
+        "https://github.com/u/r/blob/main/rain.csv"
+    ).run()
+    assert not app.exception and len(app.session_state["df"]) == 36
+
+    for section in ("Load Data", "Time Series Visualization"):
+        app.session_state["on_home"] = True
+        app.run()  # Time Series' widgets are gone now.
+        app.session_state["on_home"] = False
+        app.run()  # Back on Time Series (its menu opens on Load Data).
+        assert len(app.session_state["df"]) == 36
+        app.sidebar.radio[0].set_value(section).run()
+        assert not app.exception
+        assert len(app.session_state["df"]) == 36, section  # Still the GitHub file.
+    app.sidebar.radio[0].set_value("Load Data").run()
+    source = next(r for r in app.radio if r.label == "Select data source")
+    assert source.value == "GitHub Link"
+    assert app.text_input(key="ts_github_url").value.endswith("rain.csv")
+
+    # Choosing the Load data page's dataset again brings Home's data back.
+    source.set_value(time_series.LOADED_SOURCE).run()
+    assert len(app.session_state["df"]) == 96
+
+
 def test_a_dataset_without_dates_gets_a_message(monkeypatch):
     monkeypatch.setattr(sys, "platform", "emscripten")
     app = loaded_app(pd.DataFrame({"tip": [1.0, 2.5], "day": ["Sun", "Sat"]}))

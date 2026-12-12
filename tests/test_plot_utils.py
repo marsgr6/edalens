@@ -224,7 +224,7 @@ def test_regression_page_renders_lowess_with_marginals():
     next(w for w in app.selectbox if w.label == "Marginal Plot for Y").set_value("rug")
     app.run()
     assert not app.exception
-    assert marginal_axes(app) == {"violin": 1, "scatter": 1}
+    assert marginal_axes(app) == {"violin": 1, "box": 1}  # Plotly draws a rug as a box.
 
     next(w for w in app.selectbox if w.label == "Marginal Plot for Y").set_value("None")
     app.run()
@@ -237,7 +237,9 @@ def marginal_axes(app: AppTest) -> dict:
     marginal = [
         t["type"]
         for t in spec["data"]
-        if t.get("showlegend") is False and t.get("fill") != "toself"
+        if t.get("showlegend") is False
+        and t.get("fill") != "toself"
+        and t["type"] != "scatter"  # The points (no colour: no legend entry).
     ]
     return dict(Counter(marginal))
 

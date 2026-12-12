@@ -58,16 +58,30 @@ def visualization(plots=None):
 
     # Define plot types
     PLOT_TYPES = [
-        'bars', 'boxes', 'lineplot', 'histogram', 'density 1', 'density 2',
+        'bars', 'boxes', 'lineplot', 'histogram', 'density 1',
         'scatter', 'catplot', 'missingno', 'correlation', 'clustermap',
-        'pairplot', 'regression', "heatmap", 'ridges', 'candlestick', 'waterfall'
+        'pairplot', "heatmap", 'ridges', 'candlestick', 'waterfall'
     ]
 
     if not numeric_cols:
         PLOT_TYPES = [
-            'bars', 'boxes', 'histogram', 'density 2',
+            'bars', 'boxes', 'histogram',
             'scatter', 'catplot', 'missingno'
         ]
+    # Density 2 and regression are scatter with its Density or Fit layer on: a module or a
+    # saved session that names them opens scatter with that layer.
+    if plots:
+        presets = [SCATTER_PRESET_OF[p] for p in plots if p in SCATTER_PRESET_OF]
+        plots = list(dict.fromkeys("scatter" if p in SCATTER_PRESET_OF else p for p in plots))
+        if presets and st.session_state.get("scatter_module_preset") != presets[0]:
+            st.session_state["scatter_module_preset"] = presets[0]
+            apply_scatter_preset(presets[0])
+    for key in ("_plot_type_selector",):
+        if st.session_state.get(key) in SCATTER_PRESET_OF:
+            apply_scatter_preset(SCATTER_PRESET_OF[st.session_state[key]])
+            st.session_state[key] = "scatter"
+    if st.session_state.get("viz_state", {}).get("plot_type") in SCATTER_PRESET_OF:
+        st.session_state.viz_state["plot_type"] = "scatter"
     if plots:
         available = [p for p in plots if p in PLOT_TYPES]
         if not available:
@@ -244,14 +258,12 @@ def visualization(plots=None):
         'lineplot': '📈 lineplot', 
         'histogram': '📶 histogram', 
         'density 1': '⛰️ density 1',    # Represents a single peak/bell curve
-        'density 2': '🌐 density 2',    # Represents a 3D contour map or globe grid lines
         'scatter': '🌌 scatter',  # Represents a field of scattered points/stars 
         'catplot': '🔀 catplot', 
         'missingno': '🕳️ missingno', 
         'correlation': '🔗 correlation',  # Represents attraction/linkage between variables
         'clustermap': '🌳 clustermap',  # Represents a hierarchical tree/dendrogram structure
         'pairplot': '🪟 pairplot',      # Represents a matrix grid of window panes
-        'regression': '📉 regression', 
         "heatmap": '🔥 heatmap', 
         'ridges': '🏔️ ridges',
         'candlestick': '🕯️ candlestick',
@@ -320,7 +332,10 @@ def visualization(plots=None):
     if plot_type in SAMPLED_PLOTS and len(data) > SAMPLE_ROWS:
         total = len(data)
         use_all_rows = st.sidebar.checkbox(f"Use all {total:,} rows (may be slow)", value=False, key="viz_use_all_rows")
-        if not use_all_rows:
+        if not use_all_rows and plot_type == "scatter":  # Fits and densities use every row.
+            st.info(f"ℹ️ Showing {SAMPLE_ROWS:,} of {total:,} rows as points so the page stays responsive; "
+                    "densities and fits use every row. Tick **Use all rows** in the sidebar for every point.")
+        elif not use_all_rows:
             data = data.sample(SAMPLE_ROWS, random_state=0).sort_index()
             st.info(f"ℹ️ Showing a random sample of {SAMPLE_ROWS:,} of {total:,} rows so the page stays "
                     "responsive. Tick **Use all rows** in the sidebar for every row.")
@@ -669,28 +684,21 @@ def visualization(plots=None):
                     result.values["category_orders"], element == "step", common_norm)
                 show(result, code)
 
-            elif plot_type in ["density 1", "density 2"]:
+            elif plot_type == "density 1":
                 var_x = global_var_x
-                var_y = global_var_y if plot_type == "density 2" else None
+                var_y = None
                 hue_var = global_hue if global_hue else 'None'
                 facet_col = global_facet_col if global_facet_col else 'None'
                 facet_row = global_facet_row if global_facet_row else 'None'
 
                 with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                    if plot_type == "density 1":
-                        multiple = st.selectbox("Multiple", ["layer", "stack"])
-                        common_norm = st.checkbox(
-                            "Common Norm", value=False, disabled=hue_var == 'None',
-                            help="On: all colors in a panel are normalized together, so each curve's area is its "
-                                 "share of the panel. Off: each curve has area 1. Needs a Color.") and hue_var != 'None'
-                        cumulative = st.checkbox("Cumulative Density", value=False)
-                        rug = st.checkbox("Add Rug Plot?", value=False, help="A tick under the curves for each value.")
-                    else:
-                        kind = st.selectbox("Kind", ["hist", "kde"])
-                        show_counts = st.checkbox("Show counts instead of density", value=False) if kind == "hist" else False
-                        rug = st.checkbox("Add Rug Plot?", value=False)
-                        show_scatter = st.checkbox("Show Scatter Plot Overlay", value=False) if kind == "kde" else False
-                        gradient_alpha = st.checkbox("Gradient Transparency (Density-based)", value=False) if kind == "kde" else False
+                    multiple = st.selectbox("Multiple", ["layer", "stack"])
+                    common_norm = st.checkbox(
+                        "Common Norm", value=False, disabled=hue_var == 'None',
+                        help="On: all colors in a panel are normalized together, so each curve's area is its "
+                             "share of the panel. Off: each curve has area 1. Needs a Color.") and hue_var != 'None'
+                    cumulative = st.checkbox("Cumulative Density", value=False)
+                    rug = st.checkbox("Add Rug Plot?", value=False, help="A tick under the curves for each value.")
 
                     orders = custom_orders(data, [(var_x, 'x'), (var_y, 'y'), (hue_var, 'hue'), (facet_col, 'col'),
                                                   (facet_row, 'row')])
@@ -698,60 +706,15 @@ def visualization(plots=None):
                 roles = dict(color=None if hue_var == 'None' else hue_var,
                              facet_col=None if facet_col == 'None' else facet_col,
                              facet_row=None if facet_row == 'None' else facet_row)
-                if plot_type == "density 1":
-                    result = run(viz.density, x=var_x, **roles, multiple=multiple, common_norm=common_norm,
-                                 cumulative=cumulative, rug=rug, orders=orders or None, strict=strict)
-                else:
-                    result = run(viz.density2d, x=var_x, y=var_y, **roles, kind=kind, counts=show_counts, rug=rug,
-                                 scatter=show_scatter, gradient=gradient_alpha, orders=orders or None,
-                                 max_rows=max_rows, strict=strict)
+                result = run(viz.density, x=var_x, **roles, multiple=multiple, common_norm=common_norm,
+                             cumulative=cumulative, rug=rug, orders=orders or None, strict=strict)
                 if result:
                     show(result)
 
             elif plot_type == 'scatter':
-                var_x = global_var_x
-                var_y = global_var_y
-                hue = global_hue if global_hue else 'None'
-                facet_col = global_facet_col if global_facet_col else 'None'
-                facet_row = global_facet_row if global_facet_row else 'None'
-                size = global_size if global_size else 'None'
-
-                with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                    style_cols = ['None'] + (data.columns.tolist() if risk_it_all else categorical_cols)
-                    style = st.selectbox("Style (Symbol)", style_cols, index=0)
-                    alpha = st.slider("Alpha (Opacity)", 0.0, 1.0, 0.8, 0.01)
-                    size_max = st.slider("Max Marker Size", 5, 100, 10, 5)
-                    enhance_size = st.selectbox("Enhance Size Differences", options=["None", "Min-Max Normalize"], index=0)
-
-                    scatter_rug = st.checkbox("Add Rug Plot?", value=False, key="scatter_rug",
-                                              help="Ticks along X and Y for each point, in every facet panel.")
-                    plot_3d = st.checkbox("3D Scatter", value=False, help="Add a Z variable and rotate the plot with the mouse.")
-                    var_z, show_projections = None, False
-                    if plot_3d:
-                        z_options = [c for c in (data.columns.tolist() if risk_it_all else numeric_cols) if c not in (var_x, var_y)]
-                        if z_options:
-                            var_z = st.selectbox("Z Variable", z_options, index=0)
-                            show_projections = st.checkbox("Show Projections on Walls", value=False,
-                                                           help="Shadow of each point on the XY, XZ and YZ planes.")
-                    orders = custom_orders(data, [(hue, "Hue"), (facet_col, "Facet Column"), (facet_row, "Facet Row")],
-                                           label_format="Custom Order for {label} ({var})", keep_empty=False)
-
-                if plot_3d and var_z is None:
-                    st.warning("3D scatter needs a third numeric column for Z besides X and Y.")
-                    return
-                result = run(viz.scatter, x=var_x, y=var_y, color=None if hue == 'None' else hue,
-                             facet_col=None if facet_col == 'None' else facet_col,
-                             facet_row=None if facet_row == 'None' else facet_row, size=None if size == 'None' else size,
-                             style=None if style == 'None' else style, z=var_z, opacity=alpha, size_max=size_max,
-                             size_scale="minmax" if enhance_size == "Min-Max Normalize" else "none", rug=scatter_rug,
-                             projections=show_projections, orders=orders or None, max_rows=max_rows,
-                             strict=strict)
-                if result is None:
-                    return
-                shown = dict(result.values["px_kwargs"])
-                note = "# EDALens rescales the sizes to 10-50 (Min-Max Normalize)." \
-                    if isinstance(shown.get("size"), str) and enhance_size == "Min-Max Normalize" else None
-                show(result, codegen.simple("scatter_3d" if plot_3d else "scatter", note=note, **shown))
+                draw_scatter(data, global_var_x, global_var_y, global_hue, global_facet_col, global_facet_row,
+                             global_size, risk_it_all, numeric_cols, categorical_cols, custom_orders, run, show,
+                             max_rows, strict)
 
             elif plot_type == 'catplot':
                 var_x = global_var_x
@@ -779,50 +742,6 @@ def visualization(plots=None):
                     category_orders=result.values["category_orders"],
                     note="# EDALens sizes the points by the Size column." if size_var != 'None' else None)
                 show(result, code)
-
-            elif plot_type == 'regression':
-                var_x = global_var_x
-                var_y = global_var_y
-                hue = global_hue if global_hue else 'None'
-                reg_facet_col, reg_facet_row = global_facet_col, global_facet_row
-                reg_faceted = bool(reg_facet_col or reg_facet_row)
-
-                with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                    methods = st.multiselect("Fit Methods", list(FIT_METHODS), default=["Polynomial"],
-                                             help="Polynomial: OLS fit with confidence band. LOWESS: locally weighted smoothing (no band).")
-                    order, ci_level, lowess_frac = 1, 95, 0.66
-                    if "Polynomial" in methods:
-                        order = st.selectbox("Order of Polynomial Fit", [1, 2, 3], index=0)
-                        ci_level = st.selectbox("Confidence Interval (%)", [68, 90, 95, 99], index=2)
-                    if "LOWESS" in methods:
-                        lowess_frac = st.slider("LOWESS Fraction (smoothing span)", 0.05, 1.0, 0.66, 0.01,
-                                                help="Share of points used for each local fit; larger is smoother.")
-                    reg_rug = False
-                    if reg_faceted:  # Marginal subplots cannot sit beside facet panels; a rug can go in each.
-                        marginal_x = marginal_y = "None"
-                        reg_rug = st.checkbox("Add Rug Plot?", value=False, key="regression_rug")
-                    else:
-                        marginal_options = ["None", *MARGINAL_KINDS]
-                        marginal_x = st.selectbox("Marginal Plot for X", marginal_options, index=0)
-                        marginal_y = st.selectbox("Marginal Plot for Y", ["Same as X", *marginal_options], index=0,
-                                                  help="Defaults to the X choice so both axes get a marginal; pick another kind or None to change it.")
-                        if marginal_y == "Same as X":
-                            marginal_y = marginal_x
-                    use_hue = st.checkbox("Use Hue for Fits?", value=True)
-                    orders = custom_orders(data, [(hue, "Hue"), (reg_facet_col, "Facet Column"), (reg_facet_row, "Facet Row")],
-                                           label_format="Custom Order for {label} ({var})")
-
-                result = run(viz.regression, x=var_x, y=var_y, color=None if hue == 'None' else hue,
-                             facet_col=reg_facet_col, facet_row=reg_facet_row,
-                             methods=[ids(viz.FIT_METHOD_IDS, m) for m in methods], order=order, ci=ci_level / 100,
-                             lowess_frac=lowess_frac, rug=reg_rug,
-                             marginal_x=None if marginal_x == "None" else marginal_x.lower(),
-                             marginal_y=None if marginal_y == "None" else marginal_y.lower(),
-                             per_color=use_hue, orders=orders or None, max_rows=max_rows, strict=strict)
-                if result is None:
-                    return
-                show(result)
-                regression_table(result.table("summary"), var_x, var_y, order)
 
             elif plot_type in ('candlestick', 'waterfall'):
                 var_x = global_var_x
@@ -935,3 +854,127 @@ def regression_table(table, x, y, order):
     if st.button("➕ Add table to report", key="regression_table_report", type="tertiary"):
         report().add_table(table, f"Regression of {y} on {x}", model)
         st.toast("Added the regression table to the report.", icon="➕")
+
+
+# -- scatter: points, density, fit and margins in layers ------------------------------------
+# The plots scatter took over, as the shortcut that redraws them.
+SCATTER_PRESET_OF = {"density 2": "Density", "regression": "Trend"}
+SCATTER_PRESETS = {
+    "Points": dict(scatter_points=True, scatter_density="None", scatter_fit=[]),
+    "Density": dict(scatter_points=False, scatter_density="2D histogram", scatter_fit=[]),
+    "Trend": dict(scatter_points=True, scatter_density="None", scatter_fit=["Polynomial"]),
+}
+SCATTER_DENSITIES = ("None", *viz.DENSITY_IDS.values())
+CI_LABELS = {"No band": None, "68%": 0.68, "90%": 0.90, "95%": 0.95, "99%": 0.99}
+
+
+def apply_scatter_preset(name):
+    """Set scatter's layer controls to a shortcut: Points, Density (density 2) or Trend (regression)."""
+    st.session_state.update(SCATTER_PRESETS[name])
+
+
+def draw_scatter(data, x, y, hue, facet_col, facet_row, size, risk_it_all, numeric_cols, categorical_cols,
+                 custom_orders, run, show, max_rows, strict):
+    """The scatter plot with its layers; densities and fits use every row (``data`` is not sampled)."""
+    faceted = bool(facet_col or facet_row)
+    for key, value in SCATTER_PRESETS["Points"].items():
+        st.session_state.setdefault(key, value)
+
+    with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
+        st.caption("Shortcuts")
+        cols = st.columns(3)
+        for col, (name, tip) in zip(cols, (("Points", "Points only."),
+                                           ("Density", "A 2D histogram of every row (was density 2)."),
+                                           ("Trend", "Points with a fitted line (was regression)."))):
+            col.button(name, key=f"scatter_preset_{name}", on_click=apply_scatter_preset, args=(name,),
+                       help=tip, use_container_width=True)
+        plot_3d = st.checkbox("3D Scatter", value=False, help="Add a Z variable and rotate the plot with the mouse.")
+        var_z, show_projections = None, False
+        if plot_3d:
+            z_options = [c for c in (data.columns.tolist() if risk_it_all else numeric_cols) if c not in (x, y)]
+            if z_options:
+                var_z = st.selectbox("Z Variable", z_options, index=0)
+                show_projections = st.checkbox("Show Projections on Walls", value=False,
+                                               help="Shadow of each point on the XY, XZ and YZ planes.")
+        st.markdown("**Points**")
+        points = st.checkbox("Show points", key="scatter_points")
+        style_cols = ['None'] + (data.columns.tolist() if risk_it_all else categorical_cols)
+        style = st.selectbox("Style (Symbol)", style_cols, index=0, disabled=not points)
+        alpha = st.slider("Alpha (Opacity)", 0.0, 1.0, 0.8, 0.01, disabled=not points)
+        size_max = st.slider("Max Marker Size", 5, 100, 10, 5, disabled=not points)
+        enhance_size = st.selectbox("Enhance Size Differences", options=list(viz.SIZE_SCALE_IDS.values()), index=0,
+                                    disabled=not points)
+        fade = st.checkbox("Fade where sparse", value=False, disabled=not points or plot_3d,
+                           help="Each point's opacity follows how crowded its neighbourhood is.")
+        orders = custom_orders(data, [(hue or 'None', "Hue"), (facet_col or 'None', "Facet Column"),
+                                      (facet_row or 'None', "Facet Row")],
+                               label_format="Custom Order for {label} ({var})", keep_empty=False)
+
+    density = st.session_state.get("scatter_density", "None")
+    methods = st.session_state.get("scatter_fit", [])
+    order, ci_label, lowess_frac, use_hue, counts = 1, "95%", 0.66, True, False
+    marginal_x = marginal_y = "None"
+    rug = False
+    with st.sidebar.expander("🌫️ Density", expanded=density != "None"):
+        density = st.radio("Density", SCATTER_DENSITIES, key="scatter_density", disabled=plot_3d,
+                           help="Of every row: a 2D histogram (all colours together) or contours per colour.")
+        if density == "2D histogram":
+            counts = st.checkbox("Show counts instead of density", value=False)
+    with st.sidebar.expander("📉 Fit", expanded=bool(methods)):
+        methods = st.multiselect("Fit Methods", list(FIT_METHODS), key="scatter_fit", disabled=plot_3d,
+                                 help="Polynomial: OLS fit with confidence band. LOWESS: locally weighted "
+                                      "smoothing (no band). Fitted on every row.")
+        if "Polynomial" in methods:
+            order = st.selectbox("Order of Polynomial Fit", [1, 2, 3], index=0)
+            ci_label = st.selectbox("Confidence Interval", list(CI_LABELS), index=3)
+        if "LOWESS" in methods:
+            lowess_frac = st.slider("LOWESS Fraction (smoothing span)", 0.05, 1.0, 0.66, 0.01,
+                                    help="Share of points used for each local fit; larger is smoother.")
+        if methods and hue:
+            use_hue = st.checkbox("Use Hue for Fits?", value=True, help="Off: one fit for all rows.")
+    with st.sidebar.expander("📐 Margins", expanded=False):
+        if faceted or plot_3d:  # Marginal subplots cannot sit beside facet panels; a rug can go in each.
+            rug = st.checkbox("Add Rug Plot?", value=False, key="scatter_rug", disabled=plot_3d,
+                              help="Ticks along X and Y for each point, in every facet panel.")
+        else:
+            marginal_options = ["None", *MARGINAL_KINDS]
+            marginal_x = st.selectbox("Marginal Plot for X", marginal_options, index=0)
+            marginal_y = st.selectbox("Marginal Plot for Y", ["Same as X", *marginal_options], index=0,
+                                      help="Defaults to the X choice so both axes get a marginal; pick another "
+                                           "kind or None to change it.")
+            if marginal_y == "Same as X":
+                marginal_y = marginal_x
+            if marginal_x == "None" and marginal_y == "None":
+                rug = st.checkbox("Add Rug Plot?", value=False, key="scatter_rug",
+                                  help="Ticks along X and Y for each point.")
+
+    if plot_3d and var_z is None:
+        st.warning("3D scatter needs a third numeric column for Z besides X and Y.")
+        return
+    if not (points or density != "None" or methods):
+        st.warning("Nothing to draw: turn on the points, a density or a fit.")
+        return
+    density_id = next((k for k, v in viz.DENSITY_IDS.items() if v == density), None)
+    fit = tuple(m.lower() for m in methods) or None
+    result = run(viz.scatter, x=x, y=y, color=hue, facet_col=facet_col, facet_row=facet_row, size=size,
+                 style=None if style == 'None' else style, z=var_z, points=points, opacity=alpha,
+                 size_max=size_max, size_scale="minmax" if enhance_size == "Min-Max Normalize" else "none",
+                 fade=fade, projections=show_projections, density=density_id, counts=counts,
+                 fit=fit[0] if fit and len(fit) == 1 else fit, order=order, ci=CI_LABELS[ci_label],
+                 lowess_frac=lowess_frac, per_color=use_hue,
+                 marginal_x=None if marginal_x == "None" else marginal_x,
+                 marginal_y="same" if marginal_y == marginal_x else (None if marginal_y == "None" else marginal_y),
+                 rug=rug, orders=orders or None,
+                 max_rows=max_rows, strict=strict)
+    if result is None:
+        return
+    shown = result.values.get("px_kwargs")
+    if shown is not None:
+        shown = dict(shown)
+        note = "# EDALens rescales the sizes to 10-50 (Min-Max Normalize)." \
+            if isinstance(shown.get("size"), str) and enhance_size == "Min-Max Normalize" else None
+        show(result, codegen.simple("scatter_3d" if var_z else "scatter", note=note, **shown))
+    else:
+        show(result)
+    if "summary" in result.tables:
+        regression_table(result.table("summary"), x, y, order)

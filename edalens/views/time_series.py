@@ -84,6 +84,9 @@ _NO_DATES = {
           "(Data Cleaning → 📆 Parse a column as dates), or load a time-series CSV here.",
     False: "📅 This file has no column whose values read as dates, so it cannot be used as a time series.",
 }
+# Streamlit forgets a widget's value once its page is left. The Load Data choices are kept
+# here too, so data loaded on this page is not replaced by the Load data page's on the way back.
+KEPT_KEY = "ts_load_choices"
 PRELOADED = "Preloaded data"  # LOADED_SOURCE's label in the Time Series module (no Load data page).
 
 
@@ -97,10 +100,22 @@ def _loaded_frame():
     return df.reset_index(drop=True)
 
 
-def _origin(source_type):
+def _origin(source_type, name=""):
     if source_type == LOADED_SOURCE:
         return ("loaded", st.session_state.get("data_version", 0))
-    return ("file",)
+    return ("file", name)
+
+
+def _restore(key, allowed=None):
+    """Give a Load Data widget back the value it had before the page was left."""
+    kept = st.session_state.get(KEPT_KEY, {})
+    if key not in st.session_state and key in kept and (allowed is None or kept[key] in allowed):
+        st.session_state[key] = kept[key]
+
+
+def _keep(key, value):
+    st.session_state.setdefault(KEPT_KEY, {})[key] = value
+    return value
 
 
 def _prepare(df, date_col, dayfirst, show=True):
@@ -207,11 +222,15 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
 
         loaded = _loaded_frame()
         sources = ([LOADED_SOURCE] if loaded is not None else []) + ["Upload CSV", "GitHub Link"]
+        _restore("ts_source_type", sources)
         source_type = st.radio("Select data source", sources, key="ts_source_type",
                                format_func=lambda s: PRELOADED if standalone and s == LOADED_SOURCE else s,
                                help="The data the app was started with (edalens.show(df), --data)."
                                if standalone else "The Load data page's dataset includes its cleaning "
                                                   "steps (filters, parsed dates, recoding...).")
+        _keep("ts_source_type", source_type)
+        origin = st.session_state.get(ORIGIN_KEY)
+        name = ""
 
         if source_type == LOADED_SOURCE:
             df = loaded
@@ -219,7 +238,13 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                        + ("preloaded." if standalone else "from the Load data page."))
         elif source_type == "Upload CSV":
             uploaded_file = st.file_uploader("Upload your CSV file", type=["csv"])
+            if uploaded_file is None and origin is not None and origin[0] == "file" and "df" in st.session_state:
+                # The upload box empties when the page is left; the data read from it stays.
+                kept = st.session_state["df"]
+                st.info(f"Using **{origin[1] or 'the file loaded here'}** ({len(kept):,} rows). "
+                        "Upload another file to replace it.")
             if uploaded_file:
+                name = uploaded_file.name
                 try:
                     df = pd.read_csv(uploaded_file, na_values=na_values)
                     st.success("✅ File successfully uploaded!")
@@ -228,8 +253,10 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                     st.stop()
 
         else:
-            github_url = st.text_input("Paste GitHub CSV URL")
+            _restore("ts_github_url")
+            github_url = _keep("ts_github_url", st.text_input("Paste GitHub CSV URL", key="ts_github_url"))
             if github_url:
+                name = github_url.strip().rsplit("/", 1)[-1]
                 try:
                     github_url = github_url.strip()
                     if "github.com" in github_url and "raw.githubusercontent.com" not in github_url:
@@ -251,26 +278,30 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             if not candidates:
                 st.warning(_NO_DATES[source_type == LOADED_SOURCE and not standalone])
                 st.stop()
-            date_col = st.selectbox("Select the date column", candidates, key=f"ts_date_col_{source_type}",
-                                    help="Only columns whose values read as dates are listed.")
+            col_key = f"ts_date_col_{source_type}"
+            _restore(col_key, candidates)
+            date_col = _keep(col_key, st.selectbox("Select the date column", candidates, key=col_key,
+                                                   help="Only columns whose values read as dates are listed."))
             if pd.api.types.is_datetime64_any_dtype(df[date_col]):
                 dayfirst = True  # Already dates: the order does not matter.
             else:
                 detected = guess_dayfirst(df[date_col])
+                format_key = f"ts_date_format_{source_type}_{date_col}"
+                kept = st.session_state.get(KEPT_KEY, {}).get(format_key)  # Through index: it has one.
                 date_format = st.radio(
                     "Select date format",
                     options=[DAY_FIRST, MONTH_FIRST],
-                    index=0 if detected else 1,
-                    key=f"ts_date_format_{source_type}_{date_col}",
+                    index=(0 if detected else 1) if kept is None else [DAY_FIRST, MONTH_FIRST].index(kept),
+                    key=format_key,
                     help="Preselected from the data: the order that reads the most dates and, "
                          "when both do, gives evenly spaced dates.",
                 )
-                dayfirst = date_format == DAY_FIRST
+                dayfirst = _keep(format_key, date_format) == DAY_FIRST
             series = _prepare(df, date_col, dayfirst)
             if series is None:
                 st.stop()
             st.session_state['df'] = series
-            st.session_state[ORIGIN_KEY] = _origin(source_type)
+            st.session_state[ORIGIN_KEY] = _origin(source_type, name)
             st.success(f"✅ Data loaded successfully! {len(series)} rows processed.")
             st.write("**Preview of Loaded Data (First 5 Rows):**")
             st.write(series.head())
@@ -288,7 +319,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
     numerical_cols = ts.numeric_columns(df)
 
     use_multi = st.sidebar.checkbox("🔢 Use multiple variables", value=False,
-                                    help="Enables multi-var support (Time Series Viz, Anomaly, Forecasting, Changepoint, Trend)")
+                                    help="Enables multi-var support (Time Series Viz, Anomaly, Temporal Profiles, Forecasting, Changepoint, Trend)")
 
     if use_multi:
         selected_vars = st.sidebar.multiselect(
@@ -410,9 +441,11 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             key="profile_agg_method"
         )
         plot_type = st.radio("Plot type", ["Boxplot", "Lineplot"], horizontal=True)
+        layout, same_y = _layout_choice(selected_vars)
         result = ts.profiles(series, unit=units[profile_unit], kind="box" if plot_type == "Boxplot" else "line",
-                             agg=profile_agg_method.lower(), variable=selected_col)
-        plotly_chart(result.figure())
+                             agg=profile_agg_method.lower(), layout=LAYOUT_IDS[layout], same_y=same_y)
+        show_notes(result.notes)
+        _show(result)
 
     elif analysis_section == "Calendar Heatmap":
         st.subheader("📆 Calendar Heatmap")
