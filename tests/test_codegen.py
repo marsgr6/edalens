@@ -67,7 +67,8 @@ def test_big_data_is_sampled_unless_asked():
     app = viz_app(frame, "scatter", x="a", y="b")
     app.run()
     assert not app.exception
-    assert any("random sample" in i.value for i in app.info)
+    # Scatter samples only its points; densities and fits use every row.
+    assert any("as points" in i.value for i in app.info)
     app.sidebar.checkbox(key="viz_use_all_rows").check()
     app.run()
-    assert not any("random sample" in i.value for i in app.info)
+    assert not any("as points" in i.value for i in app.info)

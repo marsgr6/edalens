@@ -155,6 +155,36 @@ def profile_line_figure(summary: pd.DataFrame, value: str, unit_label: str, agg_
     return fig
 
 
+def profiles_figure(frame: pd.DataFrame, summaries: dict, variables: Sequence[str], unit_label: str, kind: str,
+                    agg_label: str, facets: bool, same_y: bool) -> go.Figure:
+    """Several variables' profiles: a panel each (``facets``) or one chart. Boxes come from
+    ``frame`` (a ``profile`` column plus the variables); lines from ``summaries[variable]``
+    (``value`` and ``std`` per profile), with dotted ±1 SD lines in the same colour."""
+    fig, rows = _grid(variables, facets)
+    for i, col in enumerate(variables):
+        row = i + 1 if facets else 1
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        if kind == "box":
+            fig.add_trace(go.Box(x=frame["profile"], y=frame[col], name=col, legendgroup=col,
+                                 marker_color=color, boxpoints="outliers"), row=row, col=1)
+            continue
+        summary = summaries[col]
+        fig.add_trace(go.Scatter(x=summary.index, y=summary["value"], mode="lines+markers", name=col,
+                                 legendgroup=col, line=dict(color=color)), row=row, col=1)
+        for sign, side in ((1, "+1 SD"), (-1, "−1 SD")):
+            fig.add_trace(go.Scatter(x=summary.index, y=summary["value"] + sign * summary["std"], mode="lines",
+                                     name=f"{col} {side}", legendgroup=col, showlegend=False,
+                                     line=dict(color=color, dash="dot", width=1)), row=row, col=1)
+    if kind == "box" and not facets:
+        fig.update_layout(boxmode="group")
+    if same_y:
+        fig.update_yaxes(matches="y")
+    what = "Boxplot" if kind == "box" else f"Profile ({agg_label}, ±1 SD dotted)"
+    fig.update_layout(title=f"{what} by {unit_label}", height=_height(rows, facets), legend=TOP_LEGEND)
+    fig.update_xaxes(title_text=unit_label, row=rows, col=1)
+    return fig
+
+
 def heatmap_profile_figure(matrix: pd.DataFrame, value: str, x_label: str, y_label: str, x_names: Sequence,
                            y_names: Sequence, title: str) -> go.Figure:
     fig = px.imshow(matrix, labels=dict(x=x_label, y=y_label, color=value), x=list(x_names), y=list(y_names),

@@ -116,7 +116,9 @@ def test_each_panel_mean_comes_from_its_own_data():
 def test_rugs_in_every_panel(plot, roles, kind, rugs):
     app = faceted(plot, color="time", **roles)
     if kind:
-        next(s for s in app.selectbox if s.label == "Kind").set_value(kind)
+        next(r for r in app.radio if r.label == "Density").set_value(
+            {"hist": "2D histogram", "kde": "Contours"}[kind]
+        )
         app.run()
     data = check(app, "Add Rug Plot?")
     rug = [t for t in data if t.get("name", "").endswith(" rug")]

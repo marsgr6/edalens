@@ -118,7 +118,9 @@ def test_waterfall_has_a_total_bar():
 def test_density_2_rug_is_on_both_axes(kind):
     app = viz_app(tips(), "density 2", x="tip", y="bill")
     app.run()
-    next(s for s in app.selectbox if s.label == "Kind").set_value(kind)
+    next(r for r in app.radio if r.label == "Density").set_value(
+        {"hist": "2D histogram", "kde": "Contours"}[kind]
+    )
     next(c for c in app.checkbox if c.label == "Add Rug Plot?").check()
     app.run()
     assert not app.exception

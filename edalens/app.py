@@ -4,8 +4,10 @@ import streamlit as st
 
 from edalens.utils.data_processing import load_preset_data
 from edalens.utils.modules import MODULE_ENV, MODULES, module_base, module_name, module_plots, module_title
-from edalens.utils.ui import export_settings, sidebar_menu
+from edalens.utils.ui import export_settings, show_error, sidebar_menu
 
+# Set (e.g. by the tests) to let errors through as tracebacks instead of a summary.
+RAISE_ERRORS_ENV = "EDALENS_RAISE_ERRORS"
 PAGES = ["Load data", "Missing Data Imputation", "Statistics", "Visualization", "Time Series", "Report", "About"]
 ICONS = {
     "Load data": "house", "Missing Data Imputation": "gear", "Statistics": "calculator",
@@ -57,6 +59,16 @@ def sidebar_tools(selected):
 
 
 def main():
+    """Run the app; an unexpected error shows a short summary instead of a traceback."""
+    try:
+        _main()
+    except Exception as exc:  # Streamlit's stop and rerun are BaseExceptions and pass through.
+        if os.environ.get(RAISE_ERRORS_ENV):
+            raise
+        show_error(exc)
+
+
+def _main():
     module = current_module()
     base = module_base(module)
     title, pages = MODULES[base] if module else ("EDALens App", PAGES)

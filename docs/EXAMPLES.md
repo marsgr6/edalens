@@ -86,7 +86,7 @@ eda.walk(df, module="viz")                    # Visualization (plus Load data, M
 eda.walk(df, module="stats")                  # Statistics
 eda.walk(df, module="viz.distributions")      # Visualization, distribution plots only
 eda.walk(df, module="viz.scatter")            # one plot, with no Plot dropdown
-eda.walk(df, module="viz.scatter,regression") # a few plots
+eda.walk(df, module="viz.scatter,histogram")  # a few plots
 ```
 
 | `module=` | What opens |
@@ -170,13 +170,32 @@ eda.viz.pairplot(df, color="species").figure().show()
 eda.viz.clustermap(df, linkage="ward").figure().show()
 ```
 
-**Regression with a fit table.** A quadratic fit per species, with a 95%
-confidence band:
+**Scatter in layers.** `scatter` draws points, a density, fitted lines and
+marginal plots, in any mix. A quadratic fit per species with a 95% confidence
+band, over contours, with histograms on the margins:
 
 ```python
-r = eda.viz.regression(df, x="bill_length_mm", y="bill_depth_mm", color="species", order=2)
+r = eda.viz.scatter(
+    df, x="bill_length_mm", y="bill_depth_mm", color="species",
+    density="contours",                    # or "filled", "hist" (a 2D histogram)
+    fit="polynomial", order=2, ci=0.95,    # or "lowess", or ("polynomial", "lowess")
+    marginal_x="histogram",                # also "rug", "box", "violin"; Y copies X
+)
 r.figure().show()
 r.table("summary")      # n, coefficients, R², adjusted R² and p-value per species
+```
+
+Turn the points off for a pure density (`points=False, density="hist"`), fade
+them where they are sparse (`fade=True`), or draw one fit for every row with
+`per_color=False`. Densities and fits always use every row; only the points are
+sampled. `eda.viz.density2d` and `eda.viz.regression` remain as shortcuts for
+the same layers:
+
+```python
+eda.viz.regression(df, x="bill_length_mm", y="bill_depth_mm", color="species", order=2)
+# is scatter(..., fit=("polynomial",), order=2)
+eda.viz.density2d(df, x="bill_length_mm", y="bill_depth_mm", kind="kde", scatter=True)
+# is scatter(..., density="contours", fade=True)
 ```
 
 **Order the categories** with `orders=`. Levels you leave out are dropped from
@@ -189,13 +208,14 @@ eda.viz.boxes(
 ).figure().show()
 ```
 
-**Large data**: plots with one point per row (scatter, regression, pairplot,
+**Large data**: plots with one point per row (scatter's points, pairplot,
 catplot) draw a random sample of 50,000 rows. Pass `max_rows=None` to use every
 row, or `seed=` for a different sample.
 
-All 17 plots: `bars`, `boxes`, `catplot`, `histogram`, `density`, `ridges`,
-`scatter`, `density2d`, `regression`, `pairplot`, `correlation`, `clustermap`,
-`heatmap`, `lineplot`, `candlestick`, `waterfall` and `missing`. Each one's
+All the plots: `bars`, `boxes`, `catplot`, `histogram`, `density`, `ridges`,
+`scatter` (with the `density2d` and `regression` shortcuts), `pairplot`,
+`correlation`, `clustermap`, `heatmap`, `lineplot`, `candlestick`, `waterfall`
+and `missing`. Each one's
 docstring lists its options: `help(eda.viz.histogram)`.
 
 **From the app to code.** Under every chart in the app, **🐍 Python code** shows
@@ -296,6 +316,30 @@ Also available: `profiles` (by hour, weekday, month…), `calendar` (calendar
 heatmap), `heatmap_profiles` and `changepoints`. `forecast` also offers
 `method="prophet"`.
 
+**Long data: one row per series and date.** Quito's hourly PM2.5 file has a
+`Station` column, a `Date_time` column and one value column. Pivot it so each
+station becomes a variable, then compare the stations' daily cycles:
+
+```python
+pm25 = pd.read_csv(
+    "https://raw.githubusercontent.com/marsgr6/r-scripts/master/data/csv_quito/03pm25ugm3.csv"
+)
+wide = pm25.pivot_table(index="Date_time", columns="Station", values="pm25ugm3").reset_index()
+
+stations = eda.ts.prepare(
+    wide, date="Date_time", variables=["BELISARIO", "CENTRO", "COTOCOLLAO"], dayfirst=True
+)
+eda.ts.profiles(stations, unit="hour", kind="line", layout="overlay").figure().show()  # one chart
+eda.ts.profiles(stations, unit="month").figure().show()                                # a panel each
+eda.ts.profiles(stations, unit="weekday", variable="CENTRO")                           # one station
+```
+
+`layout` works as in the other functions: `"separate"` (a figure per
+variable), `"panels"` (stacked, sharing the axis) or `"overlay"` (one chart).
+In the app, save the pivoted table with `wide.to_csv(...)` and load it, or
+start the app on it: `eda.walk(wide, module="ts")`. Then tick **🔢 Use multiple
+variables**.
+
 ## 7. Working with a `Result`
 
 Every function returns a `Result`:
@@ -316,7 +360,10 @@ r.save_html("pca.html")            # one page with every figure and table
 r.figure("biplot").write_image("biplot.png")   # needs edalens[pdf]
 ```
 
-Wrong column names or types raise `eda.EDALensError` with a plain message:
+Wrong column names or types raise `eda.EDALensError` with a plain message. In
+the app, an unexpected error shows a one-line summary of what failed, with the
+full traceback folded under **Technical details** for bug reports. In a
+notebook, `%xmode Minimal` shortens Python's tracebacks to the last line.
 
 ```python
 try:
