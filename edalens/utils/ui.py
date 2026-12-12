@@ -4,6 +4,7 @@ import sys
 from typing import Optional, Sequence
 
 import re
+from pathlib import Path
 import streamlit as st
 
 from edalens.utils.export import CONTEXTS, DEFAULT_CONTEXT, ExportError, figure_pdf
@@ -230,15 +231,20 @@ def error_summary(exc: BaseException) -> str:
     else:
         kind = type(exc).__name__
         what = f"{kind}: {message}" if message else kind
-    # EDALens' own frames, without the router (edalens/app.py), which every page goes through.
-    frames = [
-        f
-        for f in traceback.extract_tb(exc.__traceback__)
-        if "edalens/" in f.filename.replace("\\", "/") and not f.filename.replace("\\", "/").endswith("edalens/app.py")
-    ]
+    # EDALens' own frames (files inside the installed package, whatever the folder around it is
+    # called), without the router (app.py), which every page goes through.
+    package = Path(__file__).resolve().parents[1]
+    frames = []
+    for frame in traceback.extract_tb(exc.__traceback__):
+        try:
+            inside = Path(frame.filename).resolve().relative_to(package)
+        except ValueError:
+            continue
+        if inside.as_posix() != "app.py":
+            frames.append((frame, inside))
     if frames:
-        last = frames[-1]
-        module = last.filename.replace("\\", "/").split("edalens/")[-1].removesuffix(".py").replace("/", ".")
+        last, inside = frames[-1]
+        module = inside.with_suffix("").as_posix().replace("/", ".")
         what += f" (in {module}, {last.name})"
     return what
 
