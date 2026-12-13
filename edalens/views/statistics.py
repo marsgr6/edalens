@@ -437,7 +437,7 @@ def _probability_calculator(fitted, fits: list, discrete: bool, label: str) -> N
 
 
 def statistics() -> None:
-    start_charts()
+    start_charts("statistics")
     st.subheader("📐 Statistics")
     if "filtered_df" not in st.session_state:
         st.warning("Please upload and process a dataset in the Load data section first.")

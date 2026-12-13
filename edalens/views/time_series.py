@@ -189,7 +189,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
     adds "Report"): picking one returns its name for the caller to show. ``sidebar(section)``
     adds the caller's sidebar tools under the menu. ``standalone``: the Time Series module,
     where there is no Load data page to refer to."""
-    start_charts()
+    start_charts("time_series")
 
     with st.sidebar:
         analysis_section = sidebar_menu(
@@ -441,9 +441,22 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             key="profile_agg_method"
         )
         plot_type = st.radio("Plot type", ["Boxplot", "Lineplot"], horizontal=True)
-        layout, same_y = _layout_choice(selected_vars)
+        spreads = {"±1 SD": "sd", "Avg min / max": "minmax", "No spread": None}
+        styles = {"Dashed": "lines", "Shaded": "band"}
+
+        def spread_choice(slot):  # Beside "Same Y-axis".
+            if plot_type != "Lineplot":
+                return None, "Dashed"
+            spread = slot.radio("Spread", list(spreads), horizontal=True, key="profile_spread",
+                                label_visibility="collapsed")
+            style = slot.radio("Spread style", list(styles), horizontal=True, key="profile_spread_style",
+                               label_visibility="collapsed", disabled=spreads[spread] is None)
+            return spread, style
+
+        layout, same_y, (spread, style) = _layout_choice(selected_vars, extra=spread_choice)
         result = ts.profiles(series, unit=units[profile_unit], kind="box" if plot_type == "Boxplot" else "line",
-                             agg=profile_agg_method.lower(), layout=LAYOUT_IDS[layout], same_y=same_y)
+                             agg=profile_agg_method.lower(), layout=LAYOUT_IDS[layout], same_y=same_y,
+                             spread=spreads.get(spread), spread_style=styles[style])
         show_notes(result.notes)
         _show(result)
 
@@ -483,7 +496,8 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         )
         profile, heading = profiles[profile_type]
         st.subheader(heading)
-        result = ts.heatmap_profiles(series, profile=profile, agg=heatmap_agg_method.lower(), variable=selected_col)
+        # Several variables: a row each (series holds only the selected ones).
+        result = ts.heatmap_profiles(series, profile=profile, agg=heatmap_agg_method.lower())
         plotly_chart(result.figure())
 
     elif analysis_section == "Forecasting":
@@ -558,8 +572,22 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
 
     elif analysis_section == "Trend Analysis":
         st.subheader("📈 Trend Analysis")
+        trend_names = {"Linear": "linear", "Quadratic": "quadratic", "LOWESS": "lowess"}
+        row = _control_row()
+        chosen = row.multiselect("Trends", list(trend_names), default=["Linear", "Quadratic"],
+                                 key="trend_kinds", help="Linear (dashed), quadratic (dotted), LOWESS (solid): "
+                                                         "a local fit that follows the series' shape.")
+        lowess_frac = 0.3
+        if "LOWESS" in chosen:
+            lowess_frac = row.slider("LOWESS span", 0.05, 1.0, 0.3, 0.01, key="trend_lowess_frac",
+                                     help="The share of the points in each local fit: smaller follows "
+                                          "the series more closely, larger is smoother.")
+        if not chosen:
+            st.info("Choose at least one trend.")
+            return
         layout, same_y = _layout_choice(selected_vars)
-        result = ts.trend(series, layout=LAYOUT_IDS[layout], same_y=same_y)
+        result = ts.trend(series, trends=[trend_names[c] for c in chosen], lowess_frac=lowess_frac,
+                          layout=LAYOUT_IDS[layout], same_y=same_y)
         show_notes(result.notes)
         if not result.figures:
             return
