@@ -97,9 +97,10 @@ TREND_NAMES = {"linear": "linear", "quadratic": "quadratic", "lowess": "LOWESS"}
 
 
 def trend_figure(smoothed, fits, facets, same_y, window, subtitle,
-                 trends=("linear", "quadratic")) -> go.Figure:
+                 trends=("linear", "quadratic"), adjusted=()) -> go.Figure:
     """Observed values (smoothed if a rolling window is set) with the ``trends`` fitted:
-    "linear" (dashed), "quadratic" (dotted) and/or "lowess" (solid, thicker)."""
+    "linear" (dashed), "quadratic" (dotted) and/or "lowess" (solid, thicker). The
+    variables in ``adjusted`` are shown with their seasonality removed, and say so."""
     names = list(fits)
     fig, rows = _grid(names, facets)
     for i, col in enumerate(names):
@@ -107,7 +108,9 @@ def trend_figure(smoothed, fits, facets, same_y, window, subtitle,
         color = SERIES_COLORS[i % len(SERIES_COLORS)]
         fitted = fits[col]
         observed = smoothed[col].dropna() if window > 0 else fitted["observed"]
-        label = f"{col} (rolling {window})" if window > 0 else col
+        notes = (["seasonality removed"] if col in adjusted else []) + (
+            [f"rolling {window}"] if window > 0 else [])
+        label = f"{col} ({', '.join(notes)})" if notes else col
         fig.add_trace(go.Scatter(x=observed.index, y=observed, mode="lines", name=label, legendgroup=col,
                                  line=dict(color=color), opacity=0.7), row=row, col=1)
         for kind in trends:

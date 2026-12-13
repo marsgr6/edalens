@@ -168,7 +168,7 @@ pointed out (combine them with a summarization frequency).
 | Changepoint Analysis | Prophet changepoints, selected by importance percentile (Auto) or a fixed count |
 
 In browser mode, Prophet is a numpy version of its model (`edalens/utils/prophet_lite.py`): same trend, changepoint prior and seasonality, results close to Prophet's.
-| Trend Analysis | Any of linear, quadratic and LOWESS trends (a selector; LOWESS with an adjustable span) fitted against time (gaps in the dates count), with a table per variable: slope per day and per year, % change over the period, the slope's p-value and R² of each trend. With several variables: one panel per variable or one chart |
+| Trend Analysis | Any of linear, quadratic and LOWESS trends (a selector; LOWESS with an adjustable span) fitted against time (gaps in the dates count), optionally after **removing seasonality** (month, day of week and/or hour: each value minus its cycle's average, plus the overall average; the chart then shows the adjusted series, and a cycle the data cannot show is skipped with a note), with a table per variable: slope per day and per year, % change over the period, the slope's p-value and R² of each trend. With several variables: one panel per variable or one chart |
 
 ## 6. Report
 

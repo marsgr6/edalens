@@ -628,3 +628,14 @@ def test_calendar_heatmap_takes_one_variable_and_keeps_the_selection_for_later(
     app.sidebar.radio[0].set_value("Trend Analysis")
     app.run()
     assert app.sidebar.multiselect(key="multi_var_select").value == ["a", "b", "c"]
+
+
+def test_trend_can_remove_seasonality_and_says_so(monkeypatch):
+    app = multi_app(monkeypatch, "Trend Analysis")
+    app.multiselect(key="trend_seasonality").set_value(["Day of week"])
+    app.run()
+    assert not app.exception
+    table = app.dataframe[0].value.set_index("Variable")
+    assert table.loc["a", "Seasonality removed"] == "day of the week"
+    names = [t["name"] for t in chart_data(app)]
+    assert "a (seasonality removed)" in names

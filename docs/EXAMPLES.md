@@ -307,6 +307,7 @@ eda.ts.decompose(s, period=12, variable="PM0141").figure("decomposition").show()
 eda.ts.anomalies(s, contamination=0.03).table("flagged")    # the unusual months
 eda.ts.trend(s).table("summary")                            # trend per variable
 eda.ts.trend(s, trends=["linear", "lowess"], lowess_frac=0.3)  # a LOWESS curve too
+eda.ts.trend(s, seasonality="month")                       # the yearly cycle taken out first
 eda.ts.forecast(s, method="sarima", horizon=24).figure().show()
 
 # Without prepare: the same arguments, in one call

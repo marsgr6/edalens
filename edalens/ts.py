@@ -1181,6 +1181,7 @@ def trend(
     *,
     trends=("linear", "quadratic"),
     lowess_frac: float = 0.3,
+    seasonality=(),
     layout: str = "panels",
     same_y: bool = False,
     **prepare_kwargs,
@@ -1188,7 +1189,12 @@ def trend(
     """Trends of each variable against time (gaps in the dates count): ``trends`` is any of
     "linear", "quadratic" and "lowess" (one or several). ``lowess_frac``: the share of the
     points each LOWESS local fit uses (smaller follows the data more closely). The table
-    has the linear slope per day and per year, its p-value, and R² of each trend."""
+    has the linear slope per day and per year, its p-value, and R² of each trend.
+
+    ``seasonality``: any of "month", "weekday" and "hour", seasonal cycles taken out before
+    the trends are fitted (each value minus its month's, weekday's or hour's average, plus
+    the overall average). The chart then shows the adjusted series. A cycle the data cannot
+    show (hours in daily data, months in under a year) is skipped with a note."""
     s = _series(series, prepare_kwargs)
     trends = (trends,) if isinstance(trends, str) else tuple(trends or ())
     if not trends:
@@ -1199,6 +1205,12 @@ def trend(
     lowess_frac = float(lowess_frac)
     if not 0 < lowess_frac <= 1:
         raise EDALensError("lowess_frac must be above 0 and at most 1.")
+    seasonality = (
+        (seasonality,) if isinstance(seasonality, str) else tuple(seasonality or ())
+    )
+    for cycle in seasonality:
+        _choice("seasonality", cycle, tuple(forecasting.SEASONS))
+    seasonality = tuple(c for c in forecasting.SEASONS if c in seasonality)
     layout, same_y = _layout(layout, same_y)
     result = _base(
         "trend",
@@ -1206,14 +1218,25 @@ def trend(
         s,
         trends=trends,
         lowess_frac=lowess_frac,
+        seasonality=seasonality,
         layout=layout,
         same_y=same_y,
     )
-    fits, rows = {}, []
+    fits, rows, shown, removed_by = {}, [], {}, {}
+    skipped_all: dict = {}
     for col in s.variables:
+        values = s.data[col]
+        if seasonality:
+            values, removed, skipped = forecasting.remove_seasonality(
+                values, seasonality
+            )
+            removed_by[col] = removed
+            for cycle, why in skipped.items():
+                skipped_all.setdefault((cycle, why), []).append(col)
+        shown[col] = values.rolling(s.smooth).mean() if s.smooth > 0 else values
         try:
             fitted, summary = forecasting.trend_fit(
-                s.data[col], lowess_frac if "lowess" in trends else None
+                values, lowess_frac if "lowess" in trends else None
             )
         except forecasting.ForecastError as exc:
             result.note("warning", f"{col}: {exc}", "trend_failed")
@@ -1221,21 +1244,37 @@ def trend(
         fits[col] = fitted
         if "quadratic" not in trends:
             summary.pop("R² (quadratic)")
-        rows.append({"Variable": col, **summary})
+        extra = {}
+        if seasonality:
+            extra["Seasonality removed"] = (
+                ", ".join(forecasting.SEASONS[c] for c in removed_by[col]) or "none"
+            )
+        rows.append({"Variable": col, **extra, **summary})
+    for (cycle, why), cols in skipped_all.items():
+        result.note(
+            "info",
+            f"The {forecasting.SEASONS[cycle]} cycle was not removed from "
+            f"{', '.join(cols)}: {why}.",
+            "seasonality_skipped",
+        )
     result.tables["summary"] = pd.DataFrame(rows)
     result.values["fits"] = fits
     if not fits:
         return result
+    shown = pd.DataFrame(shown)
+    adjusted = {c for c, r in removed_by.items() if r}
     subtitle = f"{s.agg_label}, {s.freq_label} granularity"
+    if adjusted:
+        subtitle += ", seasonality removed"
     result.figures = _arrange(
         list(fits),
         layout,
         same_y,
         lambda col: figs.trend_figure(
-            s.smoothed, {col: fits[col]}, True, False, s.smooth, subtitle, trends
+            shown, {col: fits[col]}, True, False, s.smooth, subtitle, trends, adjusted
         ),
         lambda facets, same: figs.trend_figure(
-            s.smoothed, fits, facets, same, s.smooth, subtitle, trends
+            shown, fits, facets, same, s.smooth, subtitle, trends, adjusted
         ),
         single="together",
     )

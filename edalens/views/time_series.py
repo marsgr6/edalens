@@ -596,11 +596,17 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             lowess_frac = row.slider("LOWESS span", 0.05, 1.0, 0.3, 0.01, key="trend_lowess_frac",
                                      help="The share of the points in each local fit: smaller follows "
                                           "the series more closely, larger is smoother.")
+        season_names = {"Month": "month", "Day of week": "weekday", "Hour": "hour"}
+        seasons = row.multiselect("Remove seasonality", list(season_names), default=[], key="trend_seasonality",
+                                  help="Before fitting, each value minus the average of its month (yearly "
+                                       "cycle), day of the week or hour of the day, plus the overall average. "
+                                       "The chart then shows the adjusted series.")
         if not chosen:
             st.info("Choose at least one trend.")
             return
         layout, same_y = _layout_choice(selected_vars)
         result = ts.trend(series, trends=[trend_names[c] for c in chosen], lowess_frac=lowess_frac,
+                          seasonality=[season_names[c] for c in seasons],
                           layout=LAYOUT_IDS[layout], same_y=same_y)
         show_notes(result.notes)
         if not result.figures:
@@ -611,5 +617,5 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                      column_config={c: st.column_config.NumberColumn(format="%.4g") for c in table.columns[2:]})
         st.caption("Trends are fitted against time, so gaps in the dates count. Slope: change per day and per "
                    "year (in the variable's units). p-value below 0.05: the trend is unlikely to be chance; with "
-                   "seasonal or autocorrelated data it is optimistic. R² (quadratic) well above R² (linear) means "
+                   "seasonal or autocorrelated data it is optimistic (Remove seasonality helps with the first). R² (quadratic) well above R² (linear) means "
                    "the trend bends.")
