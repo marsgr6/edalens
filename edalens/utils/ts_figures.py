@@ -28,10 +28,27 @@ def _height(rows: int, facets: bool) -> int:
     return 280 * rows + 120 if facets else 500
 
 
-def series_figure(smoothed, variables, unsmoothed, window, title, facets=False, same_y=False, bands=True,
+def _band(series: pd.Series, spread: pd.Series):
+    """The ±1 SD band's outline: one closed shape per run of dates with both a value and a
+    spread, separated by gaps (None), so a missing period never joins its neighbours."""
+    ok = (series.notna() & spread.notna()).to_numpy()
+    xs, ys = [], []
+    starts = np.flatnonzero(ok & ~np.r_[False, ok[:-1]])
+    ends = np.flatnonzero(ok & ~np.r_[ok[1:], False])
+    for start, end in zip(starts, ends):
+        part, half = series.iloc[start:end + 1], spread.iloc[start:end + 1]
+        if xs:
+            xs.append(None)
+            ys.append(None)
+        xs += list(part.index) + list(part.index[::-1])
+        ys += list(part + half) + list((part - half)[::-1])
+    return xs, ys
+
+
+def series_figure(smoothed, variables, spread, title, facets=False, same_y=False, bands=True,
                   colors=None) -> go.Figure:
     """The plotted series (summarized, smoothed if a window is set), each with a ±1 SD band of
-    its unsmoothed values' rolling spread. ``bands`` shows them all or leaves them in the legend
+    ``spread`` (one SD per date). ``bands`` shows them all or leaves them in the legend
     only; either way each band has its own legend entry, so a click there toggles it alone.
     ``colors`` keeps a variable's colour when it is drawn alone."""
     fig, rows = _grid(variables, facets)
@@ -42,9 +59,7 @@ def series_figure(smoothed, variables, unsmoothed, window, title, facets=False, 
         series = smoothed[col]
         fig.add_trace(go.Scatter(x=series.index, y=series, mode="lines", name=col, legendgroup=col,
                                  line=dict(color=color)), row=row, col=1)
-        spread = unsmoothed[col].rolling(window if window > 0 else 7, min_periods=2).std()
-        band_x = np.concatenate([series.index, series.index[::-1]])
-        band_y = np.concatenate([(series + spread).to_numpy(), (series - spread).to_numpy()[::-1]])
+        band_x, band_y = _band(series, spread[col].reindex(series.index))
         fig.add_trace(go.Scatter(x=band_x, y=band_y, fill="toself", fillcolor=_fill(color, 0.2),
                                  line=dict(color="rgba(0,0,0,0)"), hoverinfo="skip",
                                  name=f"{col} ±1 SD", legendgroup=f"{col} SD",
@@ -77,8 +92,14 @@ def anomaly_figure(data, flags, variables, facets, same_y, joint) -> go.Figure:
     return fig
 
 
-def trend_figure(smoothed, fits, facets, same_y, window, subtitle) -> go.Figure:
-    """Observed values (smoothed if a rolling window is set) with linear and quadratic trends."""
+TREND_DASHES = {"linear": "dash", "quadratic": "dot", "lowess": "solid"}
+TREND_NAMES = {"linear": "linear", "quadratic": "quadratic", "lowess": "LOWESS"}
+
+
+def trend_figure(smoothed, fits, facets, same_y, window, subtitle,
+                 trends=("linear", "quadratic")) -> go.Figure:
+    """Observed values (smoothed if a rolling window is set) with the ``trends`` fitted:
+    "linear" (dashed), "quadratic" (dotted) and/or "lowess" (solid, thicker)."""
     names = list(fits)
     fig, rows = _grid(names, facets)
     for i, col in enumerate(names):
@@ -89,10 +110,11 @@ def trend_figure(smoothed, fits, facets, same_y, window, subtitle) -> go.Figure:
         label = f"{col} (rolling {window})" if window > 0 else col
         fig.add_trace(go.Scatter(x=observed.index, y=observed, mode="lines", name=label, legendgroup=col,
                                  line=dict(color=color), opacity=0.7), row=row, col=1)
-        fig.add_trace(go.Scatter(x=fitted.index, y=fitted["linear"], mode="lines", name=f"{col} linear trend",
-                                 legendgroup=col, line=dict(color=color, dash="dash", width=2)), row=row, col=1)
-        fig.add_trace(go.Scatter(x=fitted.index, y=fitted["quadratic"], mode="lines", name=f"{col} quadratic trend",
-                                 legendgroup=col, line=dict(color=color, dash="dot", width=2)), row=row, col=1)
+        for kind in trends:
+            fig.add_trace(go.Scatter(x=fitted.index, y=fitted[kind], mode="lines",
+                                     name=f"{col} {TREND_NAMES[kind]} trend", legendgroup=col,
+                                     line=dict(color=color, dash=TREND_DASHES[kind],
+                                               width=3 if kind == "lowess" else 2)), row=row, col=1)
     if same_y:
         fig.update_yaxes(matches="y")
     title = f"Trend Analysis for {names[0]}" if len(names) == 1 else "Trend Analysis"
@@ -144,22 +166,60 @@ def profile_box_figure(frame: pd.DataFrame, value: str, unit_label: str) -> go.F
     return px.box(frame, x="profile", y=value, title=f"Boxplot by {unit_label}")
 
 
-def profile_line_figure(summary: pd.DataFrame, value: str, unit_label: str, agg_label: str) -> go.Figure:
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=summary.index, y=summary["value"], mode="lines+markers", name=agg_label))
-    fig.add_trace(go.Scatter(x=summary.index, y=summary["value"] + summary["std"], mode="lines", name="Upper",
-                             line=dict(dash="dot")))
-    fig.add_trace(go.Scatter(x=summary.index, y=summary["value"] - summary["std"], mode="lines", name="Lower",
-                             line=dict(dash="dot")))
-    fig.update_layout(title=f"Profile by {unit_label} ({agg_label})", xaxis_title=unit_label, yaxis_title=value)
+PROFILE_SPREADS = {"minmax": "avg min and avg max", "sd": "±1 SD", None: ""}
+SPREAD_STYLES = {"lines": "dashed", "band": "band"}
+
+
+def _spread_bounds(summary: pd.DataFrame, spread) -> tuple:
+    if spread == "sd":
+        return summary["value"] - summary["std"], summary["value"] + summary["std"]
+    return summary["avg min"], summary["avg max"]
+
+
+def _profile_traces(summary: pd.DataFrame, name: str, color: str, spread, legend: bool,
+                    style: str = "lines") -> list:
+    """A profile's line and its spread, ±1 SD ("sd") or the average min and max ("minmax"),
+    as dashed lines (``style="lines"``) or a shaded band ("band"); None: no spread. The
+    spread shares the line's legend entry: clicking a variable hides or shows it with its
+    spread, and a double click leaves it alone, spread included."""
+    traces = []
+    group, label = name, f"{name} {PROFILE_SPREADS.get(spread, '')}"
+    if spread is not None:
+        lower, upper = _spread_bounds(summary, spread)
+        if style == "band":
+            xs = list(summary.index) + list(summary.index[::-1])
+            traces.append(go.Scatter(x=xs, y=list(upper) + list(lower[::-1]), fill="toself",
+                                     fillcolor=_fill(color, 0.2), line=dict(color="rgba(0,0,0,0)"),
+                                     hoverinfo="skip", name=label, legendgroup=group, showlegend=False))
+    traces.append(go.Scatter(x=summary.index, y=summary["value"], mode="lines+markers", name=name,
+                             legendgroup=name, line=dict(color=color)))
+    if spread is not None and style == "lines":
+        for side, values in (("Lower", lower), ("Upper", upper)):
+            traces.append(go.Scatter(x=summary.index, y=values, mode="lines", name=label, legendgroup=group,
+                                     showlegend=False,
+                                     line=dict(color=color, dash="dash", width=1.5),
+                                     hovertemplate=f"{side}: %{{y:.4g}}<extra>{name}</extra>"))
+    return traces
+
+
+def _profile_title(agg_label: str, spread, style: str = "lines") -> str:
+    return f"{agg_label}, {PROFILE_SPREADS[spread]} {SPREAD_STYLES[style]}" if spread else agg_label
+
+
+def profile_line_figure(summary: pd.DataFrame, value: str, unit_label: str, agg_label: str,
+                        spread="sd", style="lines") -> go.Figure:
+    """One variable's profile: ``agg_label`` per period, with its ``spread``."""
+    fig = go.Figure(_profile_traces(summary, agg_label, SERIES_COLORS[0], spread, True, style))
+    fig.update_layout(title=f"Profile by {unit_label} ({_profile_title(agg_label, spread, style)})",
+                      xaxis_title=unit_label, yaxis_title=value)
     return fig
 
 
 def profiles_figure(frame: pd.DataFrame, summaries: dict, variables: Sequence[str], unit_label: str, kind: str,
-                    agg_label: str, facets: bool, same_y: bool) -> go.Figure:
+                    agg_label: str, facets: bool, same_y: bool, spread="sd", style="lines") -> go.Figure:
     """Several variables' profiles: a panel each (``facets``) or one chart. Boxes come from
     ``frame`` (a ``profile`` column plus the variables); lines from ``summaries[variable]``
-    (``value`` and ``std`` per profile), with dotted ±1 SD lines in the same colour."""
+    (``value``, ``std``, ``avg min`` and ``avg max`` per profile), each with its ``spread`` in its colour."""
     fig, rows = _grid(variables, facets)
     for i, col in enumerate(variables):
         row = i + 1 if facets else 1
@@ -168,18 +228,13 @@ def profiles_figure(frame: pd.DataFrame, summaries: dict, variables: Sequence[st
             fig.add_trace(go.Box(x=frame["profile"], y=frame[col], name=col, legendgroup=col,
                                  marker_color=color, boxpoints="outliers"), row=row, col=1)
             continue
-        summary = summaries[col]
-        fig.add_trace(go.Scatter(x=summary.index, y=summary["value"], mode="lines+markers", name=col,
-                                 legendgroup=col, line=dict(color=color)), row=row, col=1)
-        for sign, side in ((1, "+1 SD"), (-1, "−1 SD")):
-            fig.add_trace(go.Scatter(x=summary.index, y=summary["value"] + sign * summary["std"], mode="lines",
-                                     name=f"{col} {side}", legendgroup=col, showlegend=False,
-                                     line=dict(color=color, dash="dot", width=1)), row=row, col=1)
+        for trace in _profile_traces(summaries[col], col, color, spread, True, style):
+            fig.add_trace(trace, row=row, col=1)
     if kind == "box" and not facets:
         fig.update_layout(boxmode="group")
     if same_y:
         fig.update_yaxes(matches="y")
-    what = "Boxplot" if kind == "box" else f"Profile ({agg_label}, ±1 SD dotted)"
+    what = "Boxplot" if kind == "box" else f"Profile ({_profile_title(agg_label, spread, style)})"
     fig.update_layout(title=f"{what} by {unit_label}", height=_height(rows, facets), legend=TOP_LEGEND)
     fig.update_xaxes(title_text=unit_label, row=rows, col=1)
     return fig
@@ -194,6 +249,30 @@ def heatmap_profile_figure(matrix: pd.DataFrame, value: str, x_label: str, y_lab
         coloraxis_colorbar=dict(title=value, thickness=20, len=0.8, x=1., y=0.5, yanchor="middle",
                                 tickformat=".2f", ticks="outside"),
     )
+    return fig
+
+
+def heatmap_profiles_figure(matrices: dict, x_label: str, y_label: str, x_names: Sequence, title: str,
+                            ) -> go.Figure:
+    """One heatmap row per variable (``matrices[variable]``, all with the same columns), each
+    with its own colour scale and colour bar beside it, since the variables' units differ."""
+    names = list(matrices)
+    fig, rows = _grid(names, True)
+    fig.update_layout(height=max(260, 30 * max(len(m) for m in matrices.values())) * rows + 120)
+    for i, (col, matrix) in enumerate(matrices.items(), start=1):
+        axis = "coloraxis" if i == 1 else f"coloraxis{i}"
+        fig.add_trace(go.Heatmap(z=matrix.to_numpy(), x=list(x_names), y=[str(y) for y in matrix.index],
+                                 coloraxis=axis, name=col,
+                                 hovertemplate=f"{x_label}: %{{x}}<br>{y_label}: %{{y}}<br>{col}: %{{z:.2f}}"
+                                               "<extra></extra>"), row=i, col=1)
+        domain = fig.layout["yaxis" if i == 1 else f"yaxis{i}"].domain
+        fig.update_layout({axis: dict(colorscale="Viridis", colorbar=dict(
+            title=col, thickness=15, len=(domain[1] - domain[0]) * 0.95, y=sum(domain) / 2, yanchor="middle",
+            x=1.0, tickformat=".2f"))})
+        fig.update_yaxes(title_text=y_label, type="category", row=i, col=1)
+    fig.update_xaxes(type="category")
+    fig.update_xaxes(title_text=x_label, row=rows, col=1)
+    fig.update_layout(title=title)
     return fig
 
 

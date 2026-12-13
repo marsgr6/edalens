@@ -283,7 +283,12 @@ def test_profiles_box_and_line():
     s = ts.prepare(three_series(), variables="c")
     assert ts.profiles(s, unit="month").figure().data[0].type == "box"
     line = ts.profiles(s, unit="weekday", kind="line", agg="median")
-    assert len(line.table("summary")) == 7 and line.figure().data[0].name == "Median"
+    assert len(line.table("summary")) == 7
+    assert [t.name for t in line.figure().data] == [
+        "Median",
+        "Median ±1 SD",
+        "Median ±1 SD",
+    ]
 
 
 def test_profiles_draw_every_variable_in_the_chosen_layout():
@@ -297,9 +302,16 @@ def test_profiles_draw_every_variable_in_the_chosen_layout():
     line = ts.profiles(s, unit="weekday", kind="line", layout="overlay")
     assert (
         len(line.figure().data) == 9
-    )  # A line and two dotted ±1 SD lines per variable.
+    )  # A line and two dashed ±1 SD lines per variable.
     summary = line.table("summary")
-    assert list(summary.columns) == ["variable", "profile", "value", "std"]
+    assert list(summary.columns) == [
+        "variable",
+        "profile",
+        "value",
+        "std",
+        "avg min",
+        "avg max",
+    ]
     assert len(summary) == 3 * 7
     one = ts.profiles(s, variable="b")
     assert list(one.figures) == ["profile"] and one.title == "Temporal Profiles of b"
@@ -347,3 +359,179 @@ def test_result_saves_as_a_standalone_page(tmp_path):
 def test_note_levels_are_checked():
     with pytest.raises(ValueError):
         Note("error", "x")
+
+
+def _band_halves(figure):
+    """Each band's half-width per date, read back from its outline (gaps dropped)."""
+    band = next(t for t in figure.data if t.name.endswith("±1 SD"))
+    line = next(t for t in figure.data if not t.name.endswith("±1 SD"))
+    upper = {}
+    for x, y in zip(band.x, band.y):
+        if x is not None and x not in upper:
+            upper[x] = y
+    return pd.Series(
+        {x: upper[x] - v for x, v in zip(line.x, line.y) if x in upper}
+    ), band
+
+
+def test_a_summarized_band_is_the_spread_inside_each_period():
+    index = pd.date_range("2024-01-01", periods=24 * 14, freq="h")
+    values = np.where(index.day <= 7, 10 + np.tile([-1.0, 1.0], len(index) // 2), 10.0)
+    values = values + np.where(index.day > 7, np.tile([-5.0, 5.0], len(index) // 2), 0)
+    frame = pd.DataFrame({"date": index, "a": values})
+    halves, _ = _band_halves(ts.plot(frame, date="date", freq="daily").figure())
+    expected = frame.set_index("date")["a"].resample("D").std()
+    assert np.allclose(
+        halves.to_numpy(), expected.to_numpy()
+    )  # Not the spread between days.
+
+
+def test_a_band_breaks_at_missing_periods_instead_of_bridging_them():
+    index = pd.date_range("2024-01-01", periods=24 * 20, freq="h")
+    frame = pd.DataFrame({"date": index, "a": np.arange(len(index)) % 5.0})
+    frame = frame[
+        (frame.date.dt.day < 8) | (frame.date.dt.day > 12)
+    ]  # Five days missing.
+    _, band = _band_halves(ts.plot(frame, date="date", freq="daily").figure())
+    assert list(band.x).count(None) == 1  # Two shapes, apart.
+
+
+def test_profiles_spread_is_sd_or_avg_min_max_as_dashed_lines_or_a_band():
+    s = ts.prepare(three_series(), variables=["a", "b"])
+
+    def draw(**kwargs):
+        return ts.profiles(s, unit="weekday", kind="line", layout="overlay", **kwargs)
+
+    def names(r):
+        return [t.name for t in r.figure().data]
+
+    sd = draw()  # The default: ±1 SD as dashed lines.
+    assert names(sd)[:3] == ["a", "a ±1 SD", "a ±1 SD"]
+    assert sd.figure().data[1].line.dash == "dash"
+    # Each spread goes with its variable's legend entry (a click hides both).
+    assert [t.legendgroup for t in sd.figure().data] == ["a"] * 3 + ["b"] * 3
+    assert [t.showlegend for t in sd.figure().data] == [None, False, False] * 2
+    assert "±1 SD dashed" in sd.figure().layout.title.text
+    minmax = draw(spread="minmax")
+    summary = minmax.table("summary").query("variable == 'a'")
+    dashed = [t for t in minmax.figure().data if t.name == "a avg min and avg max"]
+    assert [list(t.y) for t in dashed] == [
+        list(summary["avg min"]),
+        list(summary["avg max"]),
+    ]
+    band = draw(spread="minmax", spread_style="band")
+    assert names(band) == ["a avg min and avg max", "a", "b avg min and avg max", "b"]
+    assert band.figure().data[0].fill == "toself"
+    assert max(band.figure().data[0].y) == summary["avg max"].max()
+    assert names(draw(spread="sd", spread_style="band"))[:2] == ["a ±1 SD", "a"]
+    assert names(draw(spread=None)) == ["a", "b"]
+    with pytest.raises(EDALensError):
+        draw(spread="range")
+    with pytest.raises(EDALensError):
+        draw(spread_style="dots")
+
+
+def test_heatmap_profiles_draw_a_row_per_variable_each_with_its_own_scale():
+    s = ts.prepare(three_series(), variables=["a", "b", "c"])
+    r = ts.heatmap_profiles(s, profile="monthly")
+    heatmaps = [t for t in r.figure().data if t.type == "heatmap"]
+    assert [t.name for t in heatmaps] == ["a", "b", "c"]
+    assert [t.yaxis for t in heatmaps] == ["y", "y2", "y3"]  # One row each.
+    assert len({t.coloraxis for t in heatmaps}) == 3
+    assert list(r.table("matrix").index.get_level_values("variable").unique()) == [
+        "a",
+        "b",
+        "c",
+    ]
+    one = ts.heatmap_profiles(s, profile="yearly", variable="b")
+    assert [t.type for t in one.figure().data] == ["heatmap"] and one.params[
+        "variable"
+    ] == "b"
+
+
+def test_trend_draws_the_chosen_trends_and_lowess_follows_a_bend():
+    dates = pd.date_range("2020-01-01", periods=200, freq="D")
+    bend = np.where(
+        np.arange(200) < 100, 0.0, np.arange(200) - 100.0
+    )  # Flat, then rising.
+    frame = pd.DataFrame({"date": dates, "v": bend})
+    r = ts.trend(frame, date="date", trends=["lowess", "linear"], lowess_frac=0.2)
+    names = [t.name for t in r.figure().data]
+    assert names == ["v", "v linear trend", "v LOWESS trend"]  # Fixed order.
+    table = r.table("summary")
+    assert "R² (quadratic)" not in table and table.loc[0, "R² (LOWESS)"] > 0.99
+    assert table.loc[0, "R² (LOWESS)"] > table.loc[0, "R² (linear)"]
+    assert r.params["trends"] == ("linear", "lowess")
+    with pytest.raises(EDALensError, match="at least one trend"):
+        ts.trend(frame, date="date", trends=[])
+    with pytest.raises(EDALensError):
+        ts.trend(frame, date="date", trends="cubic")
+
+
+def test_avg_min_max_average_each_days_extremes_so_one_spike_barely_moves_them():
+    index = pd.date_range("2024-01-01", periods=24 * 28, freq="h")
+    values = np.tile(np.r_[np.zeros(12), np.ones(12) * 10.0], 28)  # Each day: 0 to 10.
+    values[30] = 1000.0  # One spike, on a Tuesday.
+    frame = pd.DataFrame({"date": index, "v": values})
+    weekday = ts.profiles(
+        frame, date="date", unit="weekday", kind="line", spread="minmax"
+    )
+    summary = weekday.table("summary")
+    assert summary["avg min"].tolist() == [0.0] * 7
+    assert summary.loc[1, "avg max"] == pytest.approx(
+        (1000 + 3 * 10) / 4
+    )  # 4 Tuesdays.
+    assert summary.drop(index=1)["avg max"].tolist() == [10.0] * 6
+    assert "each day" in weekday.notes[0].text
+    hourly = ts.profiles(frame, date="date", unit="hour", kind="line", spread="minmax")
+    assert "each week" in hourly.notes[0].text  # One reading per day at each hour.
+    assert hourly.table("summary").loc[6, "avg max"] == pytest.approx(
+        (1000 + 3 * 0) / 4
+    )
+
+
+# -- series that end (or start) at different dates ---------------------------------------------
+def uneven() -> pd.DataFrame:
+    """a covers the whole year; b stops reporting after March; c starts in July."""
+    frame = three_series().loc["2021-01-01":"2021-12-31"].copy()
+    frame.loc["2021-04-01":, "b"] = np.nan
+    frame.loc[:"2021-06-30", "c"] = np.nan
+    return frame
+
+
+def test_the_dates_run_from_the_first_to_the_last_value_of_the_chosen_variables():
+    b = ts.prepare(uneven(), variables="b")
+    assert (b.data.index.min(), b.data.index.max()) == (
+        pd.Timestamp("2021-01-01"),
+        pd.Timestamp("2021-03-31"),
+    )
+    c = ts.prepare(uneven(), variables="c", freq="monthly")
+    assert c.data.index.min() == pd.Timestamp("2021-07-31")
+    both = ts.prepare(uneven(), variables=["b", "c"])  # From b's start to c's end.
+    assert (both.data.index.min(), both.data.index.max()) == (
+        pd.Timestamp("2021-01-01"),
+        pd.Timestamp("2021-12-31"),
+    )
+
+
+def test_a_summed_period_with_no_values_stays_empty_not_zero():
+    s = ts.prepare(uneven(), variables=["a", "b"], freq="monthly", agg="sum")
+    assert s.data["b"].loc["2021-04-30":].isna().all()
+    assert s.data["a"].notna().all()
+
+
+def test_changepoints_use_only_each_variables_own_dates_and_fill_nothing():
+    r = ts.changepoints(
+        uneven(), variables=["a", "b"], freq="weekly", mode="fixed", n=2
+    )
+    b_end = ts.prepare(uneven(), variables="b", freq="weekly").data.index.max()
+    ends = {t.name: pd.Timestamp(max(t.x)) for t in r.figure().data}
+    # b and its trend stop where b's values stop: no last value carried to a's end.
+    assert ends["b"] == ends["b trend"] == b_end < ends["a"]
+    dates = r.table("changepoints").query("Variable == 'b'")["Date"]
+    assert (dates <= b_end).all()
+
+
+def test_prophet_decomposition_covers_only_the_variables_dates():
+    r = ts.decompose(uneven(), variables="b", method="prophet")
+    assert r.table("components").index.max() == pd.Timestamp("2021-03-31")

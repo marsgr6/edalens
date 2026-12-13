@@ -106,6 +106,10 @@ chart's toolbar saves it as PNG, SVG, JPEG or WebP: pick the format in the
 sidebar under **📷 Chart export**. In browser mode only the camera icon is
 available.
 
+Series hidden by clicking a chart's legend stay hidden when a control changes and the
+chart is redrawn (on Visualization, Statistics and Time Series, per chart, for the
+browser tab's session); click the legend entry again to bring one back.
+
 Under the main plot types (bars, boxes, lineplot, histogram, scatter, catplot,
 correlation) **🐍 Python code** shows pandas and plotly express code that
 recreates the chart from the processed CSV, with the same columns, settings and
@@ -148,7 +152,7 @@ parse more of them); data is sorted and indexed by date, and repeated dates are
 pointed out (combine them with a summarization frequency).
 
 **Sidebar options used by all sections**
-- Variable to analyse, or *Use multiple variables* for multi-series views. With several variables, every section that draws them (Visualization, Anomaly Detection, Forecasting, Changepoint Analysis, Trend Analysis) has the same **Show as** choice: tabs (one full chart per variable), one panel per variable (with an optional shared Y axis) or one chart; each variable keeps its color, the choice carries over from section to section, and Decomposition shows each variable in its own tab.
+- Variable to analyse, or *Use multiple variables* for multi-series views. With several variables, every section that draws them (Visualization, Anomaly Detection, Forecasting, Changepoint Analysis, Trend Analysis) has the same **Show as** choice: tabs (one full chart per variable), one panel per variable (with an optional shared Y axis) or one chart; each variable keeps its color, the choice carries over from section to section, and Decomposition shows each variable in its own tab. Calendar Heatmap draws one variable: there the multiple-variables box is greyed out and the first chosen variable is picked, and the selection comes back on the other sections. Charts run from the first to the last value of the chosen variables (the longest one when several), and each analysis uses only its variable's own dates: a station that stops reporting is not carried forward with its last value.
 - Summarization frequency: None, Hourly, Daily, Weekly, Monthly, Quarterly, Yearly — with Mean or Sum.
 - Rolling window (0 = no smoothing).
 
@@ -157,14 +161,14 @@ pointed out (combine them with a summarization frequency).
 | Time Series Visualization | Line chart(s) in the chosen layout; each variable has a ±1 rolling SD band (of the unsmoothed values) shown by default; one checkbox shows or hides them all, and each has its own legend entry |
 | Decomposition & ACF/PACF | Trend/seasonal/residual (statsmodels, adjustable period) or Prophet components; ACF and PACF plots |
 | Anomaly Detection | Isolation Forest with adjustable contamination, on the unsmoothed values; by default each point is judged against its local level (a centred rolling median), so the first and last values of a trending series are not flagged. With several variables: each on its own or **jointly** (dates whose combination of values is unusual), one panel per variable or one chart, and a table of the flagged dates |
-| Temporal Profiles | Box or line plot by hour, weekday, month, quarter or year |
+| Temporal Profiles | Box or line plot by hour, weekday, month, quarter or year; lines show each period's mean (or median, sum…) with its spread: ±1 SD (default) or the average min and max (each day's min and max, averaged; each week's for hour of day on hourly data), as dashed lines or a shaded band, or none |
 | Calendar Heatmap | GitHub-style daily calendar, or hourly month grid |
 | Heatmap Profiles | Month×year, hour, weekday, week-of-year heatmaps with mean/median/sum/min/max/std |
 | Forecasting | Prophet, Holt-Winters (ETS) or SARIMA forecast with a prediction-interval band; anomalies flagged by Isolation Forest on the model's residuals; horizon slider adapts to the frequency |
 | Changepoint Analysis | Prophet changepoints, selected by importance percentile (Auto) or a fixed count |
 
 In browser mode, Prophet is a numpy version of its model (`edalens/utils/prophet_lite.py`): same trend, changepoint prior and seasonality, results close to Prophet's.
-| Trend Analysis | Linear and quadratic trends fitted against time (gaps in the dates count), with a table per variable: slope per day and per year, % change over the period, R² and the slope's p-value. With several variables: one panel per variable or one chart |
+| Trend Analysis | Any of linear, quadratic and LOWESS trends (a selector; LOWESS with an adjustable span) fitted against time (gaps in the dates count), with a table per variable: slope per day and per year, % change over the period, the slope's p-value and R² of each trend. With several variables: one panel per variable or one chart |
 
 ## 6. Report
 

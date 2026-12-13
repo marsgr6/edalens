@@ -272,6 +272,13 @@ def _choice(name: str, value, choices: Sequence) -> str:
     return key
 
 
+def _span(data: Union[pd.DataFrame, pd.Series]):
+    """``data`` from its first to its last recorded value (of any column): the dates before
+    and after carry nothing to plot or analyse."""
+    first, last = data.first_valid_index(), data.last_valid_index()
+    return data.iloc[0:0] if first is None else data.loc[first:last]
+
+
 def _derive(raw: pd.DataFrame, notes, variables, freq, agg, smooth) -> TimeSeries:
     numeric = numeric_columns(raw)
     if variables is None:
@@ -300,12 +307,15 @@ def _derive(raw: pd.DataFrame, notes, variables, freq, agg, smooth) -> TimeSerie
     smooth = int(smooth or 0)
     if smooth < 0:
         raise EDALensError("smooth (the rolling window) must be 0 or more.")
-    selected = raw[variables].copy()
-    data = (
-        selected.resample(RULES[freq]).agg({c: agg for c in variables})
-        if freq
-        else selected
-    )
+    # From the first to the last value of the chosen variables (the longest one when
+    # several), not over every date of the file.
+    selected = _span(raw[variables]).copy()
+    if not freq:
+        data = selected
+    elif agg == "sum":  # min_count: a period with no values stays empty, not 0.
+        data = selected.resample(RULES[freq]).sum(min_count=1)
+    else:
+        data = selected.resample(RULES[freq]).agg({c: agg for c in variables})
     smoothed = data.rolling(smooth).mean() if smooth > 0 else data
     return TimeSeries(
         raw=raw,
@@ -405,6 +415,17 @@ def _prophet(result: Result):
     return Prophet
 
 
+def _spread(s: TimeSeries) -> pd.DataFrame:
+    """One SD per plotted date, for ``plot``'s bands (see its docstring)."""
+    if s.freq and s.agg == "mean":
+        spread = (
+            s.raw[list(s.variables)].resample(RULES[s.freq]).std().reindex(s.data.index)
+        )
+        return spread.rolling(s.smooth).mean() if s.smooth else spread
+    window = s.smooth or 7
+    return s.data.rolling(window, min_periods=2, center=not s.smooth).std()
+
+
 # -- Tools -----------------------------------------------------------------------------------
 def plot(
     series,
@@ -414,8 +435,12 @@ def plot(
     bands: bool = True,
     **prepare_kwargs,
 ) -> Result:
-    """The series (smoothed when ``smooth`` is set) with a ±1 SD band of their rolling spread.
+    """The series (smoothed when ``smooth`` is set) with a ±1 SD band.
 
+    Summarized by mean (``freq`` set), the band is the SD of the readings inside each
+    period: how much a day, week or month varied around its mean. Unsummarized or summed,
+    it is the rolling SD of the plotted values over ``smooth`` points (7 when 0; centred
+    when there is no smoothing). With ``smooth``, the band is smoothed like the line.
     ``bands=False`` leaves the bands in the legend only (a click shows them).
     """
     s = _series(series, prepare_kwargs)
@@ -430,14 +455,14 @@ def plot(
         bands=bands,
     )
     variables = list(s.variables)
+    spread = _spread(s)
 
     def each(col):
         color = figs.SERIES_COLORS[variables.index(col) % len(figs.SERIES_COLORS)]
         return figs.series_figure(
             s.smoothed,
             [col],
-            s.data,
-            s.smooth,
+            spread,
             f"{col} ({summary})",
             bands=bands,
             colors=[color],
@@ -447,8 +472,7 @@ def plot(
         return figs.series_figure(
             s.smoothed,
             variables,
-            s.data,
-            s.smooth,
+            spread,
             f"Time Series ({summary})",
             facets=facets,
             same_y=same,
@@ -475,7 +499,7 @@ def decompose(
     s = _series(series, prepare_kwargs)
     method = _choice("method", method, ("statsmodels", "prophet"))
     col = _variable(s, variable)
-    values = s.raw[col]
+    values = _span(s.raw[col])  # Its own dates only.
     result = _base(
         "decompose",
         f"Seasonal Decomposition of {col}",
@@ -509,14 +533,13 @@ def decompose(
             )
     else:
         Prophet = _prophet(result)
-        frame = values.to_frame().reset_index()
+        frame = values.to_frame().reset_index()  # Gaps left empty, not filled.
         frame.columns = ["ds", "y"]
-        frame["y"] = frame["y"].ffill()
         try:
             model = Prophet(
                 yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True
             )
-            model.fit(frame)
+            model.fit(frame.dropna(subset=["y"]))
             prediction = model.predict(frame[["ds"]])
         except Exception as exc:  # Stan and pandas errors alike.
             result.note("warning", f"Prophet failed: {exc}", "decomposition_failed")
@@ -642,6 +665,8 @@ def profiles(
     unit: str = "hour",
     kind: str = "box",
     agg: str = "mean",
+    spread: Optional[str] = "sd",
+    spread_style: str = "lines",
     variable: Optional[str] = None,
     layout: str = "panels",
     same_y: bool = False,
@@ -649,6 +674,11 @@ def profiles(
 ) -> Result:
     """Each variable by hour of day, day of week, month, quarter or year: boxes, or a
     line of ``agg`` per period with ±1 SD. Uses the dates as recorded.
+
+    ``spread`` (lines): "sd" (the default) ±1 SD around the line, "minmax" the average
+    min and max: each day's lowest and highest value in the period, averaged (each week's
+    for hour of day on hourly data), None neither. ``spread_style``: "lines" (dashed) or
+    "band" (shaded).
 
     ``variable`` draws only that one; by default every prepared variable is drawn, in
     ``layout`` (tabs, a panel each, or one chart) as the other tools do."""
@@ -682,12 +712,33 @@ def profiles(
         variable=variable,
         layout=layout,
         same_y=same_y,
+        spread=spread,
+        spread_style=spread_style,
+    )
+    if spread is not None:
+        spread = _choice("spread", spread, ("minmax", "sd"))
+    spread_style = _choice("spread_style", spread_style, ("lines", "band"))
+    # Average min / max: each day's min and max per period, averaged. With one reading
+    # per day in a period (hour of day on hourly data), each week's instead.
+    day = index.normalize()
+    per_day = frame.groupby(["profile", day]).size()
+    block, block_name = (
+        (day, "day") if per_day.median() > 1 else (index.to_period("W"), "week")
     )
     summaries = {}
     for col in names:
         summary = frame.groupby("profile")[col].agg([agg, "std"])
         summary.columns = ["value", "std"]
+        extremes = frame.groupby(["profile", block])[col].agg(["min", "max"])
+        summary[["avg min", "avg max"]] = extremes.groupby(level=0).mean().to_numpy()
         summaries[col] = summary
+    if kind == "line" and spread == "minmax":
+        result.note(
+            "note",
+            f"Avg min / avg max: each {block_name}'s lowest and highest value in a period, "
+            "averaged over the data.",
+            "profile_extremes",
+        )
     label = PROFILE_UNITS[unit]
     if len(names) == 1:
         col = names[0]
@@ -695,7 +746,9 @@ def profiles(
         result.figures["profile"] = (
             figs.profile_box_figure(frame, col, label)
             if kind == "box"
-            else figs.profile_line_figure(summaries[col], col, label, agg.capitalize())
+            else figs.profile_line_figure(
+                summaries[col], col, label, agg.capitalize(), spread, spread_style
+            )
         )
         return result
     result.tables["summary"] = pd.concat(summaries, names=["variable"]).reset_index()
@@ -706,10 +759,21 @@ def profiles(
         lambda col: (
             figs.profile_box_figure(frame, col, label)
             if kind == "box"
-            else figs.profile_line_figure(summaries[col], col, label, agg.capitalize())
+            else figs.profile_line_figure(
+                summaries[col], col, label, agg.capitalize(), spread, spread_style
+            )
         ),
         lambda facets, same: figs.profiles_figure(
-            frame, summaries, names, label, kind, agg.capitalize(), facets, same
+            frame,
+            summaries,
+            names,
+            label,
+            kind,
+            agg.capitalize(),
+            facets,
+            same,
+            spread,
+            spread_style,
         ),
     )
     return result
@@ -824,12 +888,15 @@ def heatmap_profiles(
     **prepare_kwargs,
 ) -> Result:
     """A heatmap of ``agg`` per year (rows) and month, hour, weekday or week of year
-    (columns); "yearly" is one row of years. Uses the dates as recorded."""
+    (columns); "yearly" is one row of years. Uses the dates as recorded.
+
+    ``variable`` draws only that one; by default every prepared variable is drawn, one
+    row of panels each, with its own colour scale."""
     s = _series(series, prepare_kwargs)
     profile = _choice("profile", profile, tuple(HEATMAP_PROFILES))
     agg = _choice("agg", agg, PROFILE_AGGREGATIONS)
-    col = _variable(s, variable)
-    frame = s.raw[[col]].copy()
+    names = [_variable(s, variable)] if variable is not None else list(s.variables)
+    frame = s.raw[names].copy()
     index = frame.index
     frame["year"] = index.year
     frame["month"] = index.month
@@ -840,30 +907,36 @@ def heatmap_profiles(
     title = f"{word} Heatmap ({agg.capitalize()})"
     result = _base(
         "heatmap_profiles",
-        f"Time Profiles Heatmap of {col}",
+        f"Time Profiles Heatmap of {', '.join(map(str, names))}",
         s,
         profile=profile,
         agg=agg,
-        variable=col,
+        variable=variable
+        if variable is not None
+        else (names[0] if len(names) == 1 else None),
     )
-    if profile == "yearly":
-        matrix = frame.groupby("year")[col].agg(agg).to_frame().T
+    matrices = {}
+    for col in names:
+        if profile == "yearly":
+            matrices[col] = (
+                frame.groupby("year")[col].agg(agg).to_frame().T.set_axis(["Value"])
+            )
+        else:
+            matrices[col] = frame.groupby(["year", period])[col].agg(agg).unstack()
+    # Only the periods present (a short series may cover a few months or a single hour).
+    columns = sorted(set().union(*(m.columns for m in matrices.values())))
+    matrices = {col: m.reindex(columns=columns) for col, m in matrices.items()}
+    x_names = columns if profile == "yearly" else [name(c) for c in columns]
+    y_label = "" if profile == "yearly" else "Year"
+    if len(names) == 1:
+        col, matrix = names[0], matrices[names[0]]
         fig = figs.heatmap_profile_figure(
-            matrix, col, x_label, "", matrix.columns, ["Value"], title
+            matrix, col, x_label, y_label, x_names, matrix.index, title
         )
+        result.tables["matrix"] = matrix
     else:
-        matrix = frame.groupby(["year", period])[col].agg(agg).unstack()
-        # Only the periods present (a short series may cover a few months or a single hour).
-        fig = figs.heatmap_profile_figure(
-            matrix,
-            col,
-            x_label,
-            "Year",
-            [name(c) for c in matrix.columns],
-            matrix.index,
-            title,
-        )
-    result.tables["matrix"] = matrix
+        fig = figs.heatmap_profiles_figure(matrices, x_label, y_label, x_names, title)
+        result.tables["matrix"] = pd.concat(matrices, names=["variable"])
     result.figures["heatmap"] = fig
     return result
 
@@ -1002,8 +1075,8 @@ def _changepoints_of(
         changepoint_prior_scale=flexibility,
         seasonality_mode="additive",
     )
-    model.fit(frame)
-    prediction = model.predict(frame)
+    model.fit(frame.dropna(subset=["y"]))
+    prediction = model.predict(frame[["ds"]])
     deltas = np.array(model.params["delta"]).mean(axis=0)
     size = np.abs(deltas)
     if n is None:
@@ -1054,9 +1127,9 @@ def changepoints(
     variables = list(s.variables)
     fitted, tables = {}, {}
     for col in variables:
-        frame = s.data[col].rename_axis("ds").reset_index()
+        # Only this variable's own dates, its gaps left empty (not filled with a last value).
+        frame = _span(s.data[col]).rename_axis("ds").reset_index()
         frame.columns = ["ds", "y"]
-        frame["y"] = frame["y"].ffill().bfill()
         prediction, dates, table = _changepoints_of(
             Prophet,
             frame,
@@ -1100,22 +1173,54 @@ def changepoints(
     return result
 
 
+TRENDS = ("linear", "quadratic", "lowess")
+
+
 def trend(
-    series, *, layout: str = "panels", same_y: bool = False, **prepare_kwargs
+    series,
+    *,
+    trends=("linear", "quadratic"),
+    lowess_frac: float = 0.3,
+    layout: str = "panels",
+    same_y: bool = False,
+    **prepare_kwargs,
 ) -> Result:
-    """Linear and quadratic trends of each variable against time (gaps in the dates count),
-    with slope per day and per year, R² and the slope's p-value."""
+    """Trends of each variable against time (gaps in the dates count): ``trends`` is any of
+    "linear", "quadratic" and "lowess" (one or several). ``lowess_frac``: the share of the
+    points each LOWESS local fit uses (smaller follows the data more closely). The table
+    has the linear slope per day and per year, its p-value, and R² of each trend."""
     s = _series(series, prepare_kwargs)
+    trends = (trends,) if isinstance(trends, str) else tuple(trends or ())
+    if not trends:
+        raise EDALensError("Choose at least one trend: linear, quadratic or lowess.")
+    for kind in trends:
+        _choice("trends", kind, TRENDS)
+    trends = tuple(k for k in TRENDS if k in trends)  # Fixed order, no repeats.
+    lowess_frac = float(lowess_frac)
+    if not 0 < lowess_frac <= 1:
+        raise EDALensError("lowess_frac must be above 0 and at most 1.")
     layout, same_y = _layout(layout, same_y)
-    result = _base("trend", "Trend Analysis", s, layout=layout, same_y=same_y)
+    result = _base(
+        "trend",
+        "Trend Analysis",
+        s,
+        trends=trends,
+        lowess_frac=lowess_frac,
+        layout=layout,
+        same_y=same_y,
+    )
     fits, rows = {}, []
     for col in s.variables:
         try:
-            fitted, summary = forecasting.trend_fit(s.data[col])
+            fitted, summary = forecasting.trend_fit(
+                s.data[col], lowess_frac if "lowess" in trends else None
+            )
         except forecasting.ForecastError as exc:
             result.note("warning", f"{col}: {exc}", "trend_failed")
             continue
         fits[col] = fitted
+        if "quadratic" not in trends:
+            summary.pop("R² (quadratic)")
         rows.append({"Variable": col, **summary})
     result.tables["summary"] = pd.DataFrame(rows)
     result.values["fits"] = fits
@@ -1127,10 +1232,10 @@ def trend(
         layout,
         same_y,
         lambda col: figs.trend_figure(
-            s.smoothed, {col: fits[col]}, True, False, s.smooth, subtitle
+            s.smoothed, {col: fits[col]}, True, False, s.smooth, subtitle, trends
         ),
         lambda facets, same: figs.trend_figure(
-            s.smoothed, fits, facets, same, s.smooth, subtitle
+            s.smoothed, fits, facets, same, s.smooth, subtitle, trends
         ),
         single="together",
     )

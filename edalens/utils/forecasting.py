@@ -312,13 +312,14 @@ def forecast_figure(
 DAYS_PER_YEAR = 365.25
 
 
-def trend_fit(series: pd.Series) -> tuple[pd.DataFrame, dict]:
-    """Straight-line and quadratic trends of ``series`` against time (not row position).
+def trend_fit(series: pd.Series, lowess_frac: Optional[float] = None) -> tuple[pd.DataFrame, dict]:
+    """Straight-line and quadratic trends of ``series`` against time (not row position),
+    and with ``lowess_frac`` (the share of points each local fit uses) a LOWESS trend.
 
     Gaps in the dates count as time, so uneven sampling does not bend the trend.
-    Returns the fitted values (columns ``observed``, ``linear``, ``quadratic``) and
-    a summary: slope per day and per year, % change over the period, R² and the
-    slope's p-value.
+    Returns the fitted values (columns ``observed``, ``linear``, ``quadratic`` and
+    ``lowess``) and a summary: slope per day and per year, % change over the period,
+    R² and the slope's p-value.
     """
     import statsmodels.api as sm
 
@@ -335,6 +336,14 @@ def trend_fit(series: pd.Series) -> tuple[pd.DataFrame, dict]:
     quadratic = sm.OLS(values, np.column_stack([np.ones_like(days), days, days**2])).fit()
     fitted = pd.DataFrame({"observed": values, "linear": linear.fittedvalues,
                            "quadratic": quadratic.fittedvalues}, index=y.index)
+    if lowess_frac is not None:
+        from statsmodels.nonparametric.smoothers_lowess import lowess
+
+        if not 0 < lowess_frac <= 1:
+            raise ForecastError("The LOWESS fraction must be above 0 and at most 1.")
+        # delta: points closer than 1% of the span reuse a neighbour's fit (fast on long series).
+        fitted["lowess"] = lowess(values, days, frac=lowess_frac, return_sorted=False,
+                                  delta=0.01 * (days[-1] - days[0]))
     start, end = linear.fittedvalues[0], linear.fittedvalues[-1]
     summary = {
         "n": len(y),
@@ -347,6 +356,10 @@ def trend_fit(series: pd.Series) -> tuple[pd.DataFrame, dict]:
         "R² (quadratic)": float(quadratic.rsquared),
         "p-value (slope)": float(linear.pvalues[1]),
     }
+    if "lowess" in fitted:
+        residual = ((values - fitted["lowess"].to_numpy()) ** 2).sum()
+        total = ((values - values.mean()) ** 2).sum()
+        summary["R² (LOWESS)"] = float(1 - residual / total) if total > 0 else np.nan
     return fitted, summary
 
 

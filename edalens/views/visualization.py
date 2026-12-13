@@ -25,7 +25,7 @@ FACET_PLOTS = viz.FACET_PLOTS
 def visualization(plots=None):
     """The Visualization page. ``plots``: the plot types offered (None: all); with one,
     there is no Plot dropdown (finer modules such as ``--module viz.histogram``)."""
-    start_charts()
+    start_charts("visualization")
     #st.subheader("🧪 Visualization: Interactive Data Exploration")
 
     # Check if filtered data exists in session state

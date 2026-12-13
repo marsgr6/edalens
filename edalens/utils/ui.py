@@ -75,9 +75,90 @@ def export_settings() -> None:
             )
 
 
-def start_charts() -> None:
-    """Call at the top of a page: numbers its charts so their buttons keep keys across reruns."""
+# Runs in the page (not the component's frame): remembers, per page and chart slot, the
+# series hidden from a Plotly legend, and hides them again when Streamlit redraws the chart
+# after a control changes (it builds a new chart, so Plotly's own uirevision cannot help).
+_LEGEND_MEMORY_JS = """
+(function () {
+  if (window.__edalensLegends) return;
+  window.__edalensLegends = true;
+  var store = window.sessionStorage;
+  function keyOf(gd) {
+    var box = gd.closest('[class*="st-key-chart_"]');
+    var m = box && box.className.match(/st-key-(chart_[0-9]+)/);
+    return m ? 'edalens-legends:' + (window.__edalensPage || '') + ':' + m[1] : null;
+  }
+  // A legend entry stands for its group (a variable and its spread) or, ungrouped, the trace.
+  function entry(t) { return t.legendgroup || t.name; }
+  function save(gd) {
+    var key = keyOf(gd);
+    if (!key) return;
+    var shown = [], hide = [];
+    gd.data.forEach(function (t) {
+      var e = entry(t);
+      if (!e) return;
+      (t.visible === 'legendonly' ? hide : shown).push(e);
+    });
+    var kept = JSON.parse(store.getItem(key) || '[]').filter(function (n) {
+      return shown.indexOf(n) < 0;  // Shown again here: forget it.
+    });
+    hide.forEach(function (n) { if (kept.indexOf(n) < 0) kept.push(n); });
+    store.setItem(key, JSON.stringify(kept));
+  }
+  function apply(gd) {
+    var key = keyOf(gd), Plotly = window.Plotly;
+    if (!key || !Plotly) return;
+    var names = JSON.parse(store.getItem(key) || '[]'), idx = [];
+    gd.data.forEach(function (t, i) {
+      if (names.indexOf(entry(t)) >= 0 && t.visible !== 'legendonly') idx.push(i);
+    });
+    if (idx.length) Plotly.restyle(gd, {visible: 'legendonly'}, idx);
+  }
+  function check(gd) {
+    if (!gd.data || !gd._fullLayout || typeof gd.on !== 'function') return;
+    if (!gd.__edalensHooked) {
+      gd.__edalensHooked = true;
+      gd.on('plotly_restyle', function () { save(gd); });
+      // Fires as Plotly finishes drawing, before the page is painted: hiding the series
+      // here means they never show for a moment when the chart is redrawn.
+      gd.on('plotly_afterplot', function () { check(gd); });
+    }
+    if (gd.__edalensData !== gd.data) {  // A new or redrawn chart.
+      gd.__edalensData = gd.data;
+      apply(gd);
+    }
+  }
+  function scan() { document.querySelectorAll('.js-plotly-plot').forEach(check); }
+  // A new chart is caught as soon as it enters the page; the timer is a fallback.
+  new MutationObserver(scan).observe(document.body, {childList: true, subtree: true});
+  setInterval(scan, 250);
+})();
+"""
+
+
+def _legend_memory(page: str) -> None:
+    """Keeps legend clicks across reruns (see ``_LEGEND_MEMORY_JS``), in a hidden frame."""
+    try:
+        from streamlit.components.v1 import html
+    except ImportError:  # pragma: no cover - very old Streamlit.
+        return
+    script = f"window.__edalensPage = {page!r};\n{_LEGEND_MEMORY_JS}"
+    with st.sidebar:
+        html(
+            "<script>var w = window.parent; w.Function(" + repr(script) + ")();"
+            # Its job done in the page, the empty frame need not take a row of the sidebar.
+            "var box = window.frameElement && window.frameElement.closest("
+            "'[data-testid=\"stElementContainer\"]'); if (box) box.style.display = 'none';"
+            "</script>",
+            height=0,
+        )
+
+
+def start_charts(page: str = "") -> None:
+    """Call at the top of a page: numbers its charts so their buttons keep keys across reruns,
+    and keeps each chart's legend clicks (hidden series) when its controls change."""
     st.session_state[_CHART_COUNT_KEY] = 0
+    _legend_memory(page)
 
 
 def _chart_key() -> str:
