@@ -272,6 +272,13 @@ def _choice(name: str, value, choices: Sequence) -> str:
     return key
 
 
+def _span(data: Union[pd.DataFrame, pd.Series]):
+    """``data`` from its first to its last recorded value (of any column): the dates before
+    and after carry nothing to plot or analyse."""
+    first, last = data.first_valid_index(), data.last_valid_index()
+    return data.iloc[0:0] if first is None else data.loc[first:last]
+
+
 def _derive(raw: pd.DataFrame, notes, variables, freq, agg, smooth) -> TimeSeries:
     numeric = numeric_columns(raw)
     if variables is None:
@@ -300,12 +307,15 @@ def _derive(raw: pd.DataFrame, notes, variables, freq, agg, smooth) -> TimeSerie
     smooth = int(smooth or 0)
     if smooth < 0:
         raise EDALensError("smooth (the rolling window) must be 0 or more.")
-    selected = raw[variables].copy()
-    data = (
-        selected.resample(RULES[freq]).agg({c: agg for c in variables})
-        if freq
-        else selected
-    )
+    # From the first to the last value of the chosen variables (the longest one when
+    # several), not over every date of the file.
+    selected = _span(raw[variables]).copy()
+    if not freq:
+        data = selected
+    elif agg == "sum":  # min_count: a period with no values stays empty, not 0.
+        data = selected.resample(RULES[freq]).sum(min_count=1)
+    else:
+        data = selected.resample(RULES[freq]).agg({c: agg for c in variables})
     smoothed = data.rolling(smooth).mean() if smooth > 0 else data
     return TimeSeries(
         raw=raw,
@@ -489,7 +499,7 @@ def decompose(
     s = _series(series, prepare_kwargs)
     method = _choice("method", method, ("statsmodels", "prophet"))
     col = _variable(s, variable)
-    values = s.raw[col]
+    values = _span(s.raw[col])  # Its own dates only.
     result = _base(
         "decompose",
         f"Seasonal Decomposition of {col}",
@@ -523,14 +533,13 @@ def decompose(
             )
     else:
         Prophet = _prophet(result)
-        frame = values.to_frame().reset_index()
+        frame = values.to_frame().reset_index()  # Gaps left empty, not filled.
         frame.columns = ["ds", "y"]
-        frame["y"] = frame["y"].ffill()
         try:
             model = Prophet(
                 yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True
             )
-            model.fit(frame)
+            model.fit(frame.dropna(subset=["y"]))
             prediction = model.predict(frame[["ds"]])
         except Exception as exc:  # Stan and pandas errors alike.
             result.note("warning", f"Prophet failed: {exc}", "decomposition_failed")
@@ -1066,8 +1075,8 @@ def _changepoints_of(
         changepoint_prior_scale=flexibility,
         seasonality_mode="additive",
     )
-    model.fit(frame)
-    prediction = model.predict(frame)
+    model.fit(frame.dropna(subset=["y"]))
+    prediction = model.predict(frame[["ds"]])
     deltas = np.array(model.params["delta"]).mean(axis=0)
     size = np.abs(deltas)
     if n is None:
@@ -1118,9 +1127,9 @@ def changepoints(
     variables = list(s.variables)
     fitted, tables = {}, {}
     for col in variables:
-        frame = s.data[col].rename_axis("ds").reset_index()
+        # Only this variable's own dates, its gaps left empty (not filled with a last value).
+        frame = _span(s.data[col]).rename_axis("ds").reset_index()
         frame.columns = ["ds", "y"]
-        frame["y"] = frame["y"].ffill().bfill()
         prediction, dates, table = _changepoints_of(
             Prophet,
             frame,

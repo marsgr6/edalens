@@ -114,19 +114,24 @@ _LEGEND_MEMORY_JS = """
     });
     if (idx.length) Plotly.restyle(gd, {visible: 'legendonly'}, idx);
   }
-  setInterval(function () {
-    document.querySelectorAll('.js-plotly-plot').forEach(function (gd) {
-      if (!gd.data || !gd._fullLayout || typeof gd.on !== 'function') return;
-      if (!gd.__edalensHooked) {
-        gd.__edalensHooked = true;
-        gd.on('plotly_restyle', function () { save(gd); });
-      }
-      if (gd.__edalensData !== gd.data) {  // A new or redrawn chart.
-        gd.__edalensData = gd.data;
-        apply(gd);
-      }
-    });
-  }, 250);
+  function check(gd) {
+    if (!gd.data || !gd._fullLayout || typeof gd.on !== 'function') return;
+    if (!gd.__edalensHooked) {
+      gd.__edalensHooked = true;
+      gd.on('plotly_restyle', function () { save(gd); });
+      // Fires as Plotly finishes drawing, before the page is painted: hiding the series
+      // here means they never show for a moment when the chart is redrawn.
+      gd.on('plotly_afterplot', function () { check(gd); });
+    }
+    if (gd.__edalensData !== gd.data) {  // A new or redrawn chart.
+      gd.__edalensData = gd.data;
+      apply(gd);
+    }
+  }
+  function scan() { document.querySelectorAll('.js-plotly-plot').forEach(check); }
+  // A new chart is caught as soon as it enters the page; the timer is a fallback.
+  new MutationObserver(scan).observe(document.body, {childList: true, subtree: true});
+  setInterval(scan, 250);
 })();
 """
 

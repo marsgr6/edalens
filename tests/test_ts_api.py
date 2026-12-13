@@ -488,3 +488,50 @@ def test_avg_min_max_average_each_days_extremes_so_one_spike_barely_moves_them()
     assert hourly.table("summary").loc[6, "avg max"] == pytest.approx(
         (1000 + 3 * 0) / 4
     )
+
+
+# -- series that end (or start) at different dates ---------------------------------------------
+def uneven() -> pd.DataFrame:
+    """a covers the whole year; b stops reporting after March; c starts in July."""
+    frame = three_series().loc["2021-01-01":"2021-12-31"].copy()
+    frame.loc["2021-04-01":, "b"] = np.nan
+    frame.loc[:"2021-06-30", "c"] = np.nan
+    return frame
+
+
+def test_the_dates_run_from_the_first_to_the_last_value_of_the_chosen_variables():
+    b = ts.prepare(uneven(), variables="b")
+    assert (b.data.index.min(), b.data.index.max()) == (
+        pd.Timestamp("2021-01-01"),
+        pd.Timestamp("2021-03-31"),
+    )
+    c = ts.prepare(uneven(), variables="c", freq="monthly")
+    assert c.data.index.min() == pd.Timestamp("2021-07-31")
+    both = ts.prepare(uneven(), variables=["b", "c"])  # From b's start to c's end.
+    assert (both.data.index.min(), both.data.index.max()) == (
+        pd.Timestamp("2021-01-01"),
+        pd.Timestamp("2021-12-31"),
+    )
+
+
+def test_a_summed_period_with_no_values_stays_empty_not_zero():
+    s = ts.prepare(uneven(), variables=["a", "b"], freq="monthly", agg="sum")
+    assert s.data["b"].loc["2021-04-30":].isna().all()
+    assert s.data["a"].notna().all()
+
+
+def test_changepoints_use_only_each_variables_own_dates_and_fill_nothing():
+    r = ts.changepoints(
+        uneven(), variables=["a", "b"], freq="weekly", mode="fixed", n=2
+    )
+    b_end = ts.prepare(uneven(), variables="b", freq="weekly").data.index.max()
+    ends = {t.name: pd.Timestamp(max(t.x)) for t in r.figure().data}
+    # b and its trend stop where b's values stop: no last value carried to a's end.
+    assert ends["b"] == ends["b trend"] == b_end < ends["a"]
+    dates = r.table("changepoints").query("Variable == 'b'")["Date"]
+    assert (dates <= b_end).all()
+
+
+def test_prophet_decomposition_covers_only_the_variables_dates():
+    r = ts.decompose(uneven(), variables="b", method="prophet")
+    assert r.table("components").index.max() == pd.Timestamp("2021-03-31")
