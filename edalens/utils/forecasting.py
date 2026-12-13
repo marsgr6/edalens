@@ -312,6 +312,45 @@ def forecast_figure(
 DAYS_PER_YEAR = 365.25
 
 
+# Seasonal cycles that can be taken out before fitting a trend: the label is what each value
+# is grouped by (its calendar month, day of the week or hour of the day).
+SEASONS = {"month": "month", "weekday": "day of the week", "hour": "hour of the day"}
+
+
+def remove_seasonality(series: pd.Series, cycles) -> tuple[pd.Series, list, dict]:
+    """``series`` with the ``cycles`` (any of ``SEASONS``) taken out: for each in turn, every
+    value minus the average of its month, weekday or hour, plus the overall average, so the
+    level stays in the variable's units. Missing values stay missing.
+
+    Returns the adjusted series, the cycles removed, and for each cycle skipped the reason:
+    a cycle the data cannot show (one value per day has no hours; under a year of data
+    cannot tell the months' average from the trend).
+    """
+    y = pd.to_numeric(series, errors="coerce")
+    if not isinstance(y.index, pd.DatetimeIndex):
+        return y, [], {c: "the data has no dates" for c in cycles}
+    known = y.dropna()
+    span = (known.index.max() - known.index.min()) / pd.Timedelta(days=1) if len(known) else 0.0
+    removed, skipped = [], {}
+    for cycle in cycles:
+        if cycle == "month":
+            key, enough = y.index.month, span >= 365
+            why = "it needs at least a year of data"
+        elif cycle == "weekday":
+            key, enough = y.index.dayofweek, known.index.dayofweek.nunique() > 1 and span >= 14
+            why = "it needs values on different days of the week, over at least two weeks"
+        else:
+            key, enough = y.index.hour, known.index.hour.nunique() > 1
+            why = "it needs values at different hours of the day"
+        if not enough:
+            skipped[cycle] = why
+            continue
+        y = y - y.groupby(key).transform("mean") + known.mean()
+        known = y.dropna()
+        removed.append(cycle)
+    return y, removed, skipped
+
+
 def trend_fit(series: pd.Series, lowess_frac: Optional[float] = None) -> tuple[pd.DataFrame, dict]:
     """Straight-line and quadratic trends of ``series`` against time (not row position),
     and with ``lowess_frac`` (the share of points each local fit uses) a LOWESS trend.

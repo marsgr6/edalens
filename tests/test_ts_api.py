@@ -535,3 +535,61 @@ def test_changepoints_use_only_each_variables_own_dates_and_fill_nothing():
 def test_prophet_decomposition_covers_only_the_variables_dates():
     r = ts.decompose(uneven(), variables="b", method="prophet")
     assert r.table("components").index.max() == pd.Timestamp("2021-03-31")
+
+
+def seasonal_hourly() -> pd.DataFrame:
+    """Hourly, Jan 2021 to Jun 2022 with no trend: a yearly cycle (high in January) and a
+    daily one. Starting high and ending low, the raw series looks like it falls."""
+    index = pd.date_range("2021-01-01", "2022-06-30 23:00", freq="h")
+    yearly = 10 * np.cos(2 * np.pi * (index.dayofyear - 1) / 365.25)
+    daily = 3 * np.sin(2 * np.pi * index.hour / 24)
+    noise = np.random.default_rng(1).normal(0, 1, len(index))
+    return pd.DataFrame({"v": 20 + yearly + daily + noise}, index=index.rename("date"))
+
+
+def test_removing_the_seasons_takes_away_a_trend_they_faked():
+    raw = ts.trend(seasonal_hourly()).table("summary")
+    assert raw.loc[0, "Slope per year"] < -1.5  # The months make it look like it falls.
+    r = ts.trend(seasonal_hourly(), seasonality=["hour", "month"])
+    table = r.table("summary")
+    assert abs(table.loc[0, "Slope per year"]) < 1
+    assert (
+        table.loc[0, "Seasonality removed"] == "month, hour of the day"
+    )  # Fixed order.
+    assert r.params["seasonality"] == ("month", "hour")
+    # The chart shows the adjusted series, at the same level, without the swings.
+    fits = r.values["fits"]["v"]
+    assert fits["observed"].mean() == pytest.approx(seasonal_hourly()["v"].mean())
+    assert fits["observed"].std() < 0.3 * seasonal_hourly()["v"].std()
+    assert r.figure().data[0].name == "v (seasonality removed)"
+    assert "seasonality removed" in r.figure().layout.title.text
+
+
+def test_a_cycle_the_data_cannot_show_is_skipped_with_a_note():
+    daily = three_series().loc[:"2021-08-31"]  # Daily, eight months.
+    r = ts.trend(daily, variables=["a", "b"], seasonality=["month", "weekday", "hour"])
+    table = r.table("summary").set_index("Variable")
+    assert table.loc["a", "Seasonality removed"] == "day of the week"
+    notes = [n.text for n in r.notes if n.code == "seasonality_skipped"]
+    assert len(notes) == 2 and all("a, b" in n for n in notes)
+    assert any("month" in n and "a year" in n for n in notes)
+    assert any("hour of the day" in n for n in notes)
+    # Nothing could be removed: the chart and table say so plainly.
+    monthly = ts.trend(three_series(), freq="Monthly", seasonality="hour")
+    assert monthly.table("summary").loc[0, "Seasonality removed"] == "none"
+    assert monthly.figure().data[0].name == "a"
+    with pytest.raises(EDALensError):
+        ts.trend(daily, seasonality="season")
+
+
+def test_gaps_stay_empty_when_the_seasons_are_removed():
+    from edalens.utils.forecasting import remove_seasonality
+
+    values = seasonal_hourly()["v"]
+    values.iloc[100:200] = np.nan
+    adjusted, removed, skipped = remove_seasonality(values, ("month", "hour"))
+    assert (
+        adjusted.iloc[100:200].isna().all()
+        and adjusted.notna().sum() == values.notna().sum()
+    )
+    assert removed == ["month", "hour"] and not skipped
