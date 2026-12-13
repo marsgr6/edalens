@@ -243,7 +243,7 @@ def test_every_section_opens_with_its_defaults(monkeypatch, section, several):
     app = section_app(monkeypatch)
     app.sidebar.radio[0].set_value(section)
     app.run()
-    if several:
+    if several and section not in time_series.SINGLE_VARIABLE_SECTIONS:  # Those grey the choice out.
         next(c for c in app.sidebar.checkbox if "multiple" in c.label).check()
         app.run()
         app.sidebar.multiselect[0].set_value(["load", "temp"])
@@ -610,3 +610,17 @@ def test_one_checkbox_hides_every_band_but_keeps_them_in_the_legend(monkeypatch)
         "b ±1 SD": "legendonly",
         "c ±1 SD": "legendonly",
     }
+
+
+def test_calendar_heatmap_takes_one_variable_and_keeps_the_selection_for_later(monkeypatch):
+    app = multi_app(monkeypatch, "Trend Analysis")
+    app.sidebar.radio[0].set_value("Calendar Heatmap")
+    app.run()
+    assert not app.exception
+    box = next(c for c in app.sidebar.checkbox if c.label.startswith("🔢"))
+    assert box.disabled and box.value  # Greyed, its choice kept.
+    assert not app.sidebar.multiselect
+    assert app.sidebar.selectbox[0].value == "a"  # The first of the chosen variables.
+    app.sidebar.radio[0].set_value("Trend Analysis")
+    app.run()
+    assert app.sidebar.multiselect(key="multi_var_select").value == ["a", "b", "c"]

@@ -86,21 +86,23 @@ _LEGEND_MEMORY_JS = """
   function keyOf(gd) {
     var box = gd.closest('[class*="st-key-chart_"]');
     var m = box && box.className.match(/st-key-(chart_[0-9]+)/);
-    return m ? 'edalens-legend:' + (window.__edalensPage || '') + ':' + m[1] : null;
+    return m ? 'edalens-legends:' + (window.__edalensPage || '') + ':' + m[1] : null;
   }
-  function hidden(gd) {
-    return gd.data.filter(function (t) { return t.visible === 'legendonly' && t.name; })
-                  .map(function (t) { return t.name; });
-  }
+  // A legend entry stands for its group (a variable and its spread) or, ungrouped, the trace.
+  function entry(t) { return t.legendgroup || t.name; }
   function save(gd) {
     var key = keyOf(gd);
     if (!key) return;
-    var shown = gd.data.filter(function (t) { return t.visible !== 'legendonly'; })
-                       .map(function (t) { return t.name; });
+    var shown = [], hide = [];
+    gd.data.forEach(function (t) {
+      var e = entry(t);
+      if (!e) return;
+      (t.visible === 'legendonly' ? hide : shown).push(e);
+    });
     var kept = JSON.parse(store.getItem(key) || '[]').filter(function (n) {
       return shown.indexOf(n) < 0;  // Shown again here: forget it.
     });
-    hidden(gd).forEach(function (n) { if (kept.indexOf(n) < 0) kept.push(n); });
+    hide.forEach(function (n) { if (kept.indexOf(n) < 0) kept.push(n); });
     store.setItem(key, JSON.stringify(kept));
   }
   function apply(gd) {
@@ -108,8 +110,7 @@ _LEGEND_MEMORY_JS = """
     if (!key || !Plotly) return;
     var names = JSON.parse(store.getItem(key) || '[]'), idx = [];
     gd.data.forEach(function (t, i) {
-      var gone = names.indexOf(t.name) >= 0 || (t.legendgroup && names.indexOf(t.legendgroup) >= 0);
-      if (gone && t.visible !== 'legendonly') idx.push(i);  // Its group's entry was hidden.
+      if (names.indexOf(entry(t)) >= 0 && t.visible !== 'legendonly') idx.push(i);
     });
     if (idx.length) Plotly.restyle(gd, {visible: 'legendonly'}, idx);
   }

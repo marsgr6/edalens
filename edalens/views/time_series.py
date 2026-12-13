@@ -30,6 +30,10 @@ def _control_row():
         return st.container()
 
 
+SINGLE_VARIABLE_SECTIONS = ("Calendar Heatmap",)
+MULTI_VARS_KEPT = "ts_multi_vars_kept"
+
+
 def _beside_options(row):
     """A slot as tall as a horizontal radio's options (40 px), centring its content side by
     side, so checkboxes line up with the options rather than the bottom of the row."""
@@ -318,23 +322,33 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
 
     numerical_cols = ts.numeric_columns(df)
 
-    use_multi = st.sidebar.checkbox("🔢 Use multiple variables", value=False,
-                                    help="Enables multi-var support (Time Series Viz, Anomaly, Temporal Profiles, Forecasting, Changepoint, Trend)")
+    # Pages that draw one variable only: the checkbox stays (greyed) and keeps its choice.
+    single_only = analysis_section in SINGLE_VARIABLE_SECTIONS
+    use_multi = st.sidebar.checkbox(
+        "🔢 Use multiple variables", value=False, key="ts_use_multi", disabled=single_only,
+        help=f"{analysis_section} shows one variable." if single_only else
+        "Enables multi-var support (Time Series Viz, Anomaly, Temporal Profiles, Heatmap Profiles, "
+        "Forecasting, Changepoint, Trend)")
+    # The multiselect is not drawn on single-variable pages, which would drop its choice: keep a copy.
+    kept = [c for c in st.session_state.get(MULTI_VARS_KEPT, []) if c in numerical_cols]
 
-    if use_multi:
+    if use_multi and not single_only:
         selected_vars = st.sidebar.multiselect(
             "Selected Variables (click ❌ to remove • order = legend order)",
             options=numerical_cols,
-            default=numerical_cols[:1],
+            default=kept or numerical_cols[:1],
             key="multi_var_select"
         )
+        st.session_state[MULTI_VARS_KEPT] = selected_vars
         if not selected_vars:
             st.error("Select at least one variable")
             st.stop()
     else:
+        first = kept[0] if use_multi and kept else None
         selected_col = st.sidebar.selectbox(
             "Select a variable to analyze",
-            numerical_cols
+            numerical_cols,
+            index=numerical_cols.index(first) if first else 0,
         )
         selected_vars = [selected_col]
 
