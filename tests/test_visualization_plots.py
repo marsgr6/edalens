@@ -184,8 +184,8 @@ def test_prepare_pdf_offers_the_rendered_chart(monkeypatch):
     next(b for b in app.button if b.label == "📄 Prepare PDF").click()
     app.run()
     assert not app.exception
-    download = app.get("download_button")[-1].proto
-    assert download.label == "⬇️ Download PDF"
+    labels = [d.proto.label for d in app.get("download_button")]
+    assert "⬇️ Download PDF" in labels  # Beside the code's "⬇️ Download .py".
 
 
 def test_pdf_button_is_hidden_in_the_browser(monkeypatch):

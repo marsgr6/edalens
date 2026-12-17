@@ -107,7 +107,56 @@ def scaled_figure(fig: go.Figure, context: str = DEFAULT_CONTEXT) -> go.Figure:
         _widen_gaps(layout, "xaxis", scale)
     layout.setdefault("width", PDF_SIZE_PX[0])
     layout.setdefault("height", PDF_SIZE_PX[1])
+    _clear_the_top(spec, scale)
     return go.Figure(spec)
+
+
+def _legend_rows(layout: dict, names: list, font: float) -> int:
+    """About how many rows a horizontal legend of ``names`` wraps to across the plot."""
+    margin = layout.get("margin", {})
+    width = layout["width"] - margin.get("l", PLOTLY_MARGIN_PX["l"]) - margin.get("r", PLOTLY_MARGIN_PX["r"])
+    rows, used = 1, 0.0
+    for name in names:
+        entry = len(str(name)) * 0.6 * font + 3.5 * font  # Text, then the line sample and gaps.
+        if used and used + entry > width:
+            rows, used = rows + 1, 0.0
+        used += entry
+    return rows
+
+
+def _clear_the_top(spec: dict, scale: float) -> None:
+    """The title pinned to the top of the page with room for all its lines, then a legend
+    above the plot with room for its rows: at PDF sizes they would cover each other and the
+    plot."""
+    layout = spec["layout"]
+    font = layout.get("font", {}).get("size", PLOTLY_FONT_PX * scale)
+    legend = layout.get("legend") or {}
+    above = legend.get("orientation") == "h" and (legend.get("y") or 0) >= 1
+    names = [t.get("name") for t in spec.get("data", []) if t.get("name") and t.get("showlegend", True)]
+    seen = {t.get("legendgroup") or t.get("name") for t in spec.get("data", [])}
+    legend_px = _legend_rows(layout, names, font) * font * 1.6 + 8 * scale if above and len(seen) > 1 else 0
+    # Panel titles (make_subplots) sit just above the top panel: the legend goes above them.
+    panel_titles = any(a.get("yref") == "paper" and (a.get("y") or 0) >= 0.99 and a.get("yanchor") == "bottom"
+                       for a in layout.get("annotations", []))
+    lift = font * 1.5 if legend_px and panel_titles else 0
+    legend_px += lift
+    title = layout.get("title") or {}
+    if isinstance(title, str):
+        title = {"text": title}
+    text = title.get("text")
+    if not text and not legend_px:
+        return
+    size = (title.get("font") or {}).get("size") or font * 17 / 12  # Plotly's title size.
+    pad = 16 * scale
+    title_px = size * 1.3 * (text.count("<br>") + 1) if text else 0
+    margin = layout.setdefault("margin", {})
+    needed = pad + title_px + 12 * scale + legend_px + (12 * scale if legend_px else 0)
+    margin["t"] = max(margin.get("t", PLOTLY_MARGIN_PX["t"]), needed)
+    if text:
+        layout["title"] = {**title, "yref": "container", "y": 1 - pad / layout["height"], "yanchor": "top"}
+    if above:  # Just above the plot (and its panel titles), under the title.
+        plot_px = layout["height"] - margin["t"] - margin.get("b", PLOTLY_MARGIN_PX["b"])
+        layout["legend"] = {**legend, "yanchor": "bottom", "y": 1.02 + lift / max(plot_px, 1)}
 
 
 def _matplotlib_pdf(fig, scale: float) -> bytes:

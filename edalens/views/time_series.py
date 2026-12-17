@@ -344,12 +344,9 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             st.error("Select at least one variable")
             st.stop()
     else:
-        first = kept[0] if use_multi and kept else None
-        selected_col = st.sidebar.selectbox(
-            "Select a variable to analyze",
-            numerical_cols,
-            index=numerical_cols.index(first) if first else 0,
-        )
+        if use_multi and kept:  # A single-variable page: the first of the chosen variables.
+            st.session_state["ts_variable"] = kept[0]
+        selected_col = st.sidebar.selectbox("Select a variable to analyze", numerical_cols, key="ts_variable")
         selected_vars = [selected_col]
 
     selected_col = selected_vars[0]

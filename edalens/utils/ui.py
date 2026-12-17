@@ -1,5 +1,7 @@
 """Small UI helpers shared by the app's pages."""
 
+import base64
+import inspect
 import sys
 from typing import Optional, Sequence
 
@@ -167,13 +169,13 @@ def _chart_key() -> str:
     return f"chart_{count}"
 
 
-def _file_name(fig, default: str) -> str:
+def _file_name(fig, default: str, suffix: str = ".pdf") -> str:
     title = ""
     if hasattr(fig, "layout"):
         title = fig.layout.title.text or ""
     elif fig.axes:
         title = fig.axes[0].get_title()
-    return (re.sub(r"[^\w-]+", "_", title).strip("_")[:60] or default) + ".pdf"
+    return (re.sub(r"[^\w-]+", "_", title).strip("_")[:60] or default) + suffix
 
 
 def report() -> Report:
@@ -229,6 +231,17 @@ CODE_CAPTIONS = {
 }
 
 
+def _supported(kwargs: dict) -> dict:
+    """``kwargs`` this Streamlit's ``st.plotly_chart`` takes: before 1.51 it has no ``width``
+    (``use_container_width`` instead), and any other name is taken for a Plotly option and
+    shows a deprecation warning."""
+    params = inspect.signature(st.plotly_chart).parameters
+    kwargs = dict(kwargs)
+    if "width" in kwargs and "width" not in params:
+        kwargs["use_container_width"] = kwargs.pop("width") == "stretch"
+    return {k: v for k, v in kwargs.items() if k in params and k != "kwargs"}
+
+
 def plotly_chart(fig, code=None, **kwargs) -> None:
     """``st.plotly_chart`` with the chosen camera format, "Add to report" and a PDF download.
 
@@ -244,7 +257,7 @@ def plotly_chart(fig, code=None, **kwargs) -> None:
         }
     }
     key = _chart_key()
-    st.plotly_chart(fig, config=config, key=key, **kwargs)
+    st.plotly_chart(fig, config=config, key=key, **_supported(kwargs))
     _chart_actions(fig, key)
     if isinstance(code, dict):
         code = {label: text for label, text in code.items() if text}
@@ -257,11 +270,24 @@ def plotly_chart(fig, code=None, **kwargs) -> None:
                 with tab:
                     st.caption(CODE_CAPTIONS.get(label, ""))
                     st.code(text, language="python")
+                    _code_download(text, _file_name(fig, key, f"_{label.lower()}.py"), f"{key}_py_{label}")
     elif code:
         with st.expander("🐍 Python code"):
             st.caption("Recreates this chart with pandas and plotly express in a notebook or script."
                        if "plotly.express" in code else CODE_CAPTIONS["EDALens"])
             st.code(code, language="python")
+            _code_download(code, _file_name(fig, key, ".py"), f"{key}_py")
+
+
+def _code_download(code: str, file_name: str, key: str) -> None:
+    """The chart's code as a .py file (a data: link in the browser, where downloads need one)."""
+    if in_browser():
+        data = base64.b64encode(code.encode()).decode()
+        st.markdown(f'<a download="{file_name}" href="data:text/x-python;base64,{data}">⬇️ Download {file_name}</a>',
+                    unsafe_allow_html=True)
+        return
+    st.download_button("⬇️ Download .py", code, file_name=file_name, mime="text/x-python", key=key,
+                       on_click="ignore", type="tertiary")
 
 
 def show_notes(notes, skip: Sequence[str] = (), wording: Optional[dict] = None) -> None:
@@ -339,3 +365,7 @@ def show_error(exc: BaseException) -> None:
     st.caption(ERROR_HINT)
     with st.expander("Technical details (for a bug report)"):
         st.code("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)), language="text")
+
+from edalens.utils import keep as _keep  # noqa: E402
+
+_keep.install()  # Every view imports this module: its widgets get kept keys.

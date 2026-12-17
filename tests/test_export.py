@@ -116,3 +116,39 @@ def test_widened_gaps_keep_every_domain_inside_the_figure():
         ]:
             low, high = layout[axis].domain
             assert 0 <= low <= high <= 1
+
+
+def a_crowded_top() -> go.Figure:
+    """A title, a note line and a six-entry legend above two panels, as Trend Analysis makes."""
+    fig = make_subplots(rows=2, cols=1, subplot_titles=("a", "b"))
+    for row, name in ((1, "a"), (2, "b")):
+        for kind in ("", " linear trend", " quadratic trend"):
+            fig.add_trace(
+                go.Scatter(x=[1, 2], y=[1, 2], name=name + kind, legendgroup=name),
+                row=row,
+                col=1,
+            )
+    fig.update_layout(
+        title="Trend Analysis<br><sup>A note under the title.</sup>",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    return fig
+
+
+@pytest.mark.parametrize("context", ["paper", "notebook", "talk", "poster"])
+def test_the_title_and_legend_have_room_above_the_plot(context):
+    layout = scaled_figure(a_crowded_top(), context).layout
+    scale = {"paper": 0.8, "notebook": 1.0, "talk": 1.5, "poster": 2.0}[context]
+    # The title hangs from the top of the page, not into the plot.
+    assert layout.title.yref == "container" and layout.title.yanchor == "top"
+    title_px = 2 * 17 * scale * 1.3  # Two lines of a 17 px title, scaled.
+    legend_px = 12 * scale * 1.6  # At least a row of legend.
+    assert layout.margin.t >= title_px + legend_px
+    # The legend stays above the plot, lifted over the panel titles.
+    assert layout.legend.orientation == "h" and layout.legend.y > 1.02
+
+
+def test_a_figure_without_a_title_or_top_legend_is_left_alone():
+    fig = go.Figure(go.Scatter(x=[1, 2], y=[1, 2]))
+    layout = scaled_figure(fig).layout
+    assert layout.title.text is None and layout.legend.orientation is None
