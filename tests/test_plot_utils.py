@@ -99,6 +99,7 @@ def test_marginals_are_added_per_group_on_both_axes(kind):
     expected = {
         "rug": "scatter",
         "histogram": "histogram",
+        "density": "scatter",
         "box": "box",
         "violin": "violin",
     }[kind]
