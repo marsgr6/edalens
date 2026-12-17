@@ -541,3 +541,48 @@ def test_points_get_smaller_under_contours():
         sizeref() / viz.CONTOUR_POINT_SHRINK**2
     )
     assert sizeref(density="hist") == sizeref()
+
+
+def iris_scatter(**kwargs):
+    import plotly.express as px
+
+    return viz.scatter(
+        px.data.iris(), "sepal_width", "sepal_length", color="species", **kwargs
+    )
+
+
+def test_a_density_margin_draws_a_filled_curve_per_colour():
+    r = iris_scatter(marginal_x="density", marginal_y="histogram")
+    fig = r.figure()
+    top = [t for t in fig.data if t.xaxis != "x" and t.type == "scatter"]
+    right = [t for t in fig.data if t.type == "histogram"]
+    assert len(top) == 3 and {t.fill for t in top} == {"tozeroy"}
+    assert len(right) == 3  # The other margin keeps its histograms.
+    setosa = next(t for t in top if t.name == "setosa")
+    assert setosa.y.max() > 0 and min(setosa.x) == 2.3 and max(setosa.x) == 4.4
+    assert r.params["marginal_x"] == "density"
+    assert "px_kwargs" not in r.values  # Plotly Express has no density margin.
+    right_only = iris_scatter(marginal_x=None, marginal_y="density").figure()
+    assert {t.fill for t in right_only.data if t.xaxis != "x"} == {"tozerox"}
+
+
+def test_the_right_margin_is_narrower_than_plotly_express_makes_it():
+    layout = iris_scatter(marginal_x="histogram").figure().layout
+    right = [
+        layout[n].domain
+        for n in layout
+        if n.startswith("xaxis") and layout[n].domain and layout[n].domain[0] > 0.5
+    ]
+    top = [
+        layout[n].domain
+        for n in layout
+        if n.startswith("yaxis") and layout[n].domain and layout[n].domain[0] > 0.5
+    ]
+    assert right and all(d[1] - d[0] <= 0.15 + 1e-9 for d in right)
+    assert top and all(d[1] - d[0] >= 0.28 - 1e-9 for d in top)
+    boxes = iris_scatter(marginal_x="box").figure().layout
+    assert any(
+        boxes[n].domain[1] - boxes[n].domain[0] > 0.15
+        for n in boxes
+        if n.startswith("xaxis") and boxes[n].domain and boxes[n].domain[0] > 0.5
+    )  # Boxes side by side get more room.

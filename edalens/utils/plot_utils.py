@@ -15,7 +15,7 @@ from statsmodels.nonparametric.smoothers_lowess import lowess
 from edalens.utils.data_processing import parse_dates
 
 FIT_METHODS = ("Polynomial", "LOWESS")
-MARGINAL_KINDS = ("rug", "histogram", "box", "violin")
+MARGINAL_KINDS = ("rug", "histogram", "density", "box", "violin")
 DEFAULT_PALETTE = px.colors.qualitative.Set2
 # Pixel budget for the regression figure; box/violin marginals get room per group
 # so their shape stays readable instead of being squeezed into a thin strip.
@@ -77,6 +77,24 @@ def lowess_fit(x: np.ndarray, y: np.ndarray, frac: float) -> Optional[pd.DataFra
     return pd.DataFrame({"x": smoothed[:, 0], "fit": smoothed[:, 1]})
 
 
+def density_curve(values, axis: str, color: str, **trace) -> Optional[go.Scatter]:
+    """A filled kernel density curve of ``values`` along ``axis`` ('x': a curve over x on a
+    top panel; 'y': one over y on a right panel); None with fewer than 2 distinct values."""
+    from scipy.stats import gaussian_kde
+
+    data = pd.to_numeric(pd.Series(values), errors="coerce").dropna().to_numpy(dtype=float)
+    if len(np.unique(data)) < 2:
+        return None
+    grid = np.linspace(data.min(), data.max(), 200)
+    density = gaussian_kde(data)(grid)
+    other = "y" if axis == "x" else "x"
+    return go.Scatter(
+        **{axis: grid, other: density}, mode="lines", fill="tozeroy" if axis == "x" else "tozerox",
+        line=dict(color=color, width=1.5), fillcolor=_rgba(color, 0.3), showlegend=False,
+        hovertemplate=f"%{{{axis}:.4g}}<br>density %{{{other}:.3g}}<extra></extra>", **trace,
+    )
+
+
 # Outliers (beyond 1.5 IQR) drawn as jittered points over the box/violin centre.
 _OUTLIER_POINTS = dict(boxpoints="outliers", jitter=0.4, pointpos=0, marker_size=5)
 
@@ -97,6 +115,9 @@ def _marginal_traces(
     other = "y" if axis == "x" else "x"
     if kind == "histogram":
         return [go.Histogram(**{axis: values, f"nbins{axis}": 30}, opacity=0.5, **common)]
+    if kind == "density":
+        curve = density_curve(values, axis, color, name=label, legendgroup=group)
+        return [curve] if curve is not None else []
     if kind == "box":
         return [
             go.Box(**{axis: values}, orientation="h" if axis == "x" else "v", **_OUTLIER_POINTS, **common)

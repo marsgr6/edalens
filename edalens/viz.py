@@ -56,6 +56,7 @@ from edalens.utils.plot_utils import (
     LINE_AGGREGATIONS,
     LINE_INTERVALS,
     MARGINAL_KINDS,
+    density_curve,
     RAW_VALUES,
     _rgba,
     bar_figure,
@@ -1930,6 +1931,70 @@ def _marginal(name, value):
     return None if value in _NONE else _choice(name, value, MARGINAL_IDS)
 
 
+# Shares of the figure the marginal panels take: the top one of the height, the right one
+# of the width. The figure is wider than tall (and stretches across the page in the app),
+# so the right panel takes a smaller share to come out about as thick as the top one.
+TOP_MARGIN_SHARE = 0.28
+RIGHT_MARGIN_SHARE = 0.15
+WIDE_RIGHT_MARGIN_SHARE = 0.22  # Boxes and violins: a box per colour side by side.
+MARGIN_GAP = 0.008
+
+
+def _size_margins(fig, marginal_x, marginal_y) -> None:
+    """Resize Plotly Express's marginal panels (it gives each about a quarter of the figure)."""
+    layout = fig.layout
+    right = (
+        WIDE_RIGHT_MARGIN_SHARE
+        if marginal_y in ("box", "violin")
+        else RIGHT_MARGIN_SHARE
+    )
+    for name in [n for n in layout if n.startswith(("xaxis", "yaxis"))]:
+        axis = layout[name]
+        if axis.domain is None or tuple(axis.domain) == (0.0, 1.0):
+            continue
+        low, high = axis.domain
+        if name.startswith("xaxis") and marginal_y:
+            axis.domain = (
+                (1 - right, 1.0) if low > 0.5 else (0.0, 1 - right - MARGIN_GAP)
+            )
+        elif name.startswith("yaxis") and marginal_x:
+            axis.domain = (
+                (1 - TOP_MARGIN_SHARE, 1.0)
+                if low > 0.5
+                else (0.0, 1 - TOP_MARGIN_SHARE - MARGIN_GAP)
+            )
+
+
+def _density_margins(fig, marginal_x, marginal_y) -> None:
+    """Each marginal histogram (one per colour) as a filled density curve where a margin is
+    "density"."""
+    traces = []
+    for trace in fig.data:
+        if trace.type != "histogram":
+            traces.append(trace)
+            continue
+        on_top = trace.x is not None and trace.y is None
+        if (marginal_x if on_top else marginal_y) != "density":
+            traces.append(trace)
+            continue
+        color = (
+            trace.marker.color if isinstance(trace.marker.color, str) else PALETTE[0]
+        )
+        curve = density_curve(
+            trace.x if on_top else trace.y,
+            "x" if on_top else "y",
+            color,
+            name=trace.name,
+            legendgroup=trace.legendgroup,
+            xaxis=trace.xaxis,
+            yaxis=trace.yaxis,
+        )
+        if curve is not None:
+            traces.append(curve)
+    fig.data = ()
+    fig.add_traces(traces)
+
+
 def _fade(trace) -> None:
     """Fade a point trace where its points are sparse (opacity from their 2D density)."""
     if trace.x is None or len(trace.x) <= 2:
@@ -2051,9 +2116,9 @@ def scatter(
     - **Fit** (``fit``): "polynomial" (OLS of ``order`` 1-3 with a ``ci`` band) and/or
       "lowess" (``lowess_frac``: the span); per colour or, ``per_color=False``, one for all
       rows. The OLS results per panel and colour are ``table("summary")``.
-    - **Margins** (``marginal_x``, ``marginal_y``): "rug", "histogram", "box" or "violin"
-      (``marginal_y="same"`` copies ``marginal_x``); not beside facets, where ``rug`` puts
-      ticks in each panel instead.
+    - **Margins** (``marginal_x``, ``marginal_y``): "rug", "histogram", "density" (a
+      smoothed curve per colour), "box" or "violin" (``marginal_y="same"`` copies
+      ``marginal_x``); not beside facets, where ``rug`` puts ticks in each panel instead.
 
     Densities and fits use every row; only the points are sampled (``max_rows``)."""
     params = dict(
@@ -2190,10 +2255,12 @@ def scatter(
         size_param if size_param is not None else np.full(len(plot_data), 1)
     )
     kwargs["size_max"] = size_max
+    # A density margin starts as a histogram (Plotly Express lays out the panels), then
+    # each histogram becomes a curve.
     if marginal_x:
-        kwargs["marginal_x"] = marginal_x
+        kwargs["marginal_x"] = "histogram" if marginal_x == "density" else marginal_x
     if marginal_y:
-        kwargs["marginal_y"] = marginal_y
+        kwargs["marginal_y"] = "histogram" if marginal_y == "density" else marginal_y
     if z is not None:
         ignored = [
             label
@@ -2350,6 +2417,8 @@ def scatter(
             )
         if margins:
             fig.update_layout(barmode="overlay")
+            _density_margins(fig, marginal_x, marginal_y)
+            _size_margins(fig, marginal_x, marginal_y)
     result.figures["chart"] = fig
     layers = {
         "points": bool(points),
@@ -2363,7 +2432,13 @@ def scatter(
         layers=layers,
         points_drawn=len(plot_data) if points else 0,
     )
-    if points and not density and not methods:  # Plotly Express draws it in one call.
+    if (
+        points
+        and not density
+        and not methods
+        and "density" not in (marginal_x, marginal_y)
+    ):
+        # Plotly Express draws it in one call.
         shown = {
             k: v
             for k, v in kwargs.items()
@@ -2453,7 +2528,7 @@ def regression(
 ) -> Result:
     """``y`` against ``x`` with fitted lines: "polynomial" (OLS of ``order`` 1-3 with a
     ``ci`` band) and/or "lowess" (``lowess_frac``: the smoothing span). ``per_color``: a fit
-    per color. Without facets, marginal plots ("rug", "histogram", "box", "violin";
+    per color. Without facets, marginal plots ("rug", "histogram", "density", "box", "violin";
     ``marginal_y="same"`` copies ``marginal_x``); with facets, ``rug`` ticks in each panel.
     The OLS results of each panel and color are ``table("summary")``.
 
