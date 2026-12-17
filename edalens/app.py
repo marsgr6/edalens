@@ -2,6 +2,7 @@ import os
 
 import streamlit as st
 
+from edalens.utils import keep
 from edalens.utils.data_processing import load_preset_data
 from edalens.utils.modules import MODULE_ENV, MODULES, module_base, module_name, module_plots, module_title
 from edalens.utils.ui import export_settings, show_error, sidebar_menu
@@ -74,6 +75,7 @@ def _main():
     title, pages = MODULES[base] if module else ("EDALens App", PAGES)
     label = module_title(module) or title
     st.set_page_config(layout="wide", page_title=f"EDALens · {label}" if module else title, page_icon="🚀")
+    keep.start_run()  # Controls keep their choices while their page is not shown.
     published = st.query_params.get("report")
     if published:  # A link from "Publish link" on the Report page.
         from edalens.views.report import show_published

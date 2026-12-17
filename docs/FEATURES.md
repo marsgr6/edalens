@@ -3,6 +3,10 @@
 A page-by-page guide to what EDALens can do. The in-app **About** page has the
 same manual with screenshots.
 
+Every control keeps its choice while you are on another page: going to the Report (or any
+other page) and back finds the variables, sections and options as you left them. A choice
+that no longer fits (a column the newly loaded data does not have) goes back to its default.
+
 ## 1. Home — load and prepare data
 
 **Loading**
