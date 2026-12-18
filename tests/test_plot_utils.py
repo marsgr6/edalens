@@ -354,6 +354,7 @@ def test_heatmap_page_renders_with_mixed_columns():
         "size": "None",
     }
     app.session_state["_plot_type_selector"] = "heatmap"
+    app.session_state["heatmap_show"] = "Values"  # The heatmap opens on Correlation.
     app.run()
     assert not app.exception
     assert not [w.value for w in app.warning if "must be numerical" in w.value]

@@ -265,7 +265,7 @@ def visualization(plots=None):
         'catplot': '🔀 catplot', 
         'missingno': '🕳️ missingno', 
         'pairplot': '🪟 pairplot',      # Represents a matrix grid of window panes
-        "heatmap": '🔥 heatmap', 
+        "heatmap": '🔥 heatmap · correlation',  # Correlation is its first view; the name says so.
         'ridges': '🏔️ ridges',
         'candlestick': '🕯️ candlestick',
         'waterfall': '🌊 waterfall'
@@ -855,7 +855,8 @@ def apply_heatmap_preset(name):
 
 def draw_heatmap(data, x, y, numeric_cols, custom_orders, run, show):
     """The heatmap: what it shows, then how its rows and columns are ordered or clustered."""
-    st.session_state.setdefault("heatmap_show", "Values")  # An X carried over from another plot doesn't pick the view.
+    # Correlation first: the common question, and light on large data (variables × variables).
+    st.session_state.setdefault("heatmap_show", "Correlation")
     for key, value in (("heatmap_cluster_variables", False), ("heatmap_observation_order", "Original"),
                        ("heatmap_dendrograms", True)):
         st.session_state.setdefault(key, value)
