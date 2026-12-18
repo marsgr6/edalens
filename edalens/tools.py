@@ -742,6 +742,36 @@ def _common(sampled=False, palette=True):
     return tuple(options)
 
 
+def _heat_show(values) -> str:
+    """The heatmap's view, as the function resolves show=None."""
+    return values.get("show") or (
+        "category" if values.get("x") is not None else "values"
+    )
+
+
+def _heat_observations(values) -> bool:
+    """Heatmap views whose observations can be ordered or clustered."""
+    show = _heat_show(values)
+    return show == "values" or (
+        show == "distance" and values.get("between") == "observations"
+    )
+
+
+def _heat_variables(values) -> bool:
+    """Heatmap views whose variables can be clustered."""
+    show = _heat_show(values)
+    return show in ("values", "correlation") or (
+        show == "distance" and values.get("between") != "observations"
+    )
+
+
+def _heat_tree(values) -> bool:
+    """Something is clustered: linkage and dendrograms apply."""
+    return _heat_show(values) != "category" and (
+        values.get("row_order") == "cluster" or bool(values.get("cluster_columns"))
+    )
+
+
 def _flat(values) -> bool:
     """Scatter's 2D layers: not in 3D."""
     return values.get("z") is None
@@ -1159,7 +1189,7 @@ for _tool in (
         (
             Option("columns", "columns", None, columns="numeric"),
             Option("method", "choice", "pearson", viz.CORRELATION_METHODS),
-            Option("colorscale", "choice", "Viridis", COLORSCALES),
+            Option("colorscale", "choice", None, (None, *COLORSCALES), {None: "Auto"}),
         ),
     ),
     Tool(
@@ -1172,7 +1202,7 @@ for _tool in (
             Option("columns", "columns", None, columns="numeric"),
             Option("method", "choice", "pearson", viz.CORRELATION_METHODS),
             Option("linkage", "choice", "average", viz.LINKAGE_METHODS),
-            Option("colorscale", "choice", "Viridis", COLORSCALES),
+            Option("colorscale", "choice", None, (None, *COLORSCALES), {None: "Auto"}),
         ),
     ),
     Tool(
@@ -1233,44 +1263,109 @@ for _tool in (
         viz.heatmap,
         "frame",
         (
-            _col("x", "categorical"),
-            _col("y", "numeric", when=lambda v: v.get("x") is not None),
+            _col("x", "categorical", when=lambda v: _heat_show(v) == "category"),
+            _col("y", "numeric", when=lambda v: _heat_show(v) == "category"),
+            Option(
+                "show",
+                "choice",
+                None,
+                (None, *viz.HEATMAP_SHOW_IDS),
+                {None: "Auto", **viz.HEATMAP_SHOW_IDS},
+                help="Auto: By category with an x, Values without.",
+            ),
             Option(
                 "columns",
                 "columns",
                 None,
                 columns="numeric",
-                when=lambda v: v.get("x") is None,
+                when=lambda v: _heat_show(v) != "category",
+            ),
+            Option(
+                "method",
+                "choice",
+                "pearson",
+                viz.CORRELATION_METHODS,
+                when=lambda v: _heat_show(v) == "correlation",
+            ),
+            Option(
+                "between",
+                "choice",
+                "variables",
+                *_ids(viz.DISTANCE_BETWEEN_IDS),
+                when=lambda v: _heat_show(v) == "distance",
             ),
             Option(
                 "scaling",
                 "choice",
                 "zscore",
                 *_ids(viz.HEATMAP_SCALING_IDS),
-                when=lambda v: v.get("x") is None,
+                when=lambda v: _heat_show(v) in ("values", "distance"),
             ),
             Option(
                 "row_order",
                 "choice",
                 "original",
                 *_ids(viz.HEATMAP_ROW_ORDER_IDS),
-                when=lambda v: v.get("x") is None,
+                when=_heat_observations,
             ),
             _col("sort_by", when=lambda v: v.get("row_order") == "sort"),
             Option(
                 "descending", "bool", False, when=lambda v: v.get("row_order") == "sort"
             ),
-            Option("cluster_columns", "bool", False, when=lambda v: v.get("x") is None),
+            Option(
+                "cluster_columns",
+                "bool",
+                False,
+                help="Similar variables next to each other.",
+                when=_heat_variables,
+            ),
+            Option(
+                "variable_distance",
+                "choice",
+                None,
+                (None, *viz.VARIABLE_DISTANCE_IDS),
+                {None: "Auto", **viz.VARIABLE_DISTANCE_IDS},
+                help="Auto: 1 − r for correlations, Euclidean for values.",
+                when=lambda v: v.get("cluster_columns")
+                and _heat_show(v) in ("values", "correlation"),
+            ),
+            Option(
+                "linkage", "choice", "average", viz.LINKAGE_METHODS, when=_heat_tree
+            ),
+            Option("dendrograms", "bool", True, when=_heat_tree),
+            Option(
+                "show_values",
+                "choice",
+                None,
+                (None, True, False),
+                {None: "Auto", True: "Yes", False: "No"},
+                help="Numbers in the cells; Auto: up to 20 variables.",
+                when=lambda v: _heat_show(v) in ("correlation", "distance"),
+            ),
             Option(
                 "variables_on",
                 "choice",
                 "y",
                 ("y", "x"),
                 {"y": "Y axis", "x": "X axis"},
-                when=lambda v: v.get("x") is None,
+                when=lambda v: _heat_show(v) == "values",
             ),
-            Option("colorscale", "choice", "Viridis", COLORSCALES),
-            *_common(palette=False),
+            Option("colorscale", "choice", None, (None, *COLORSCALES), {None: "Auto"}),
+            Option(
+                "orders",
+                "text",
+                None,
+                help="{column: [levels in order]}.",
+                widget=False,
+            ),
+            Option("seed", "int", 0, widget=False),
+            Option(
+                "strict",
+                "bool",
+                True,
+                help="Off: any column for any role.",
+                widget=False,
+            ),
         ),
     ),
     Tool(

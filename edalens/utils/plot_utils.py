@@ -508,16 +508,6 @@ def scale_columns(frame: pd.DataFrame, scaling: str) -> pd.DataFrame:
     return scaled.where(frame.notna())
 
 
-def _cluster_order(matrix: pd.DataFrame) -> list[int]:
-    """Leaf order of average-linkage clustering of the rows (NaN filled with column means)."""
-    from scipy.cluster import hierarchy
-
-    if len(matrix) < 3:
-        return list(range(len(matrix)))
-    filled = matrix.fillna(matrix.mean()).fillna(0).to_numpy()
-    return list(hierarchy.leaves_list(hierarchy.linkage(filled, method="average", metric="euclidean")))
-
-
 def numeric_heatmap_figure(
     data: pd.DataFrame,
     columns: Optional[Sequence[str]] = None,
@@ -528,6 +518,9 @@ def numeric_heatmap_figure(
     cluster_columns: bool = False,
     variables_on: str = "y",
     colorscale: str = "Viridis",
+    linkage: str = "average",
+    variable_distance: str = "euclidean",
+    dendrograms: bool = False,
 ) -> go.Figure:
     """Heatmap of observations x numeric variables.
 
@@ -536,6 +529,9 @@ def numeric_heatmap_figure(
     by ``sort_by``, or clusters similar observations together; ``cluster_columns``
     also groups similar variables. ``variables_on`` puts variables on the "y"
     (default) or "x" axis. Observations are labelled with the data's index.
+    Clustering uses ``linkage``; variables are compared by ``variable_distance``
+    ("euclidean", "correlation": 1 - r, or "absolute": 1 - |r|), and ``dendrograms``
+    draws each clustered axis's tree beside it.
     """
     numeric = [
         c for c in data.columns
@@ -559,16 +555,20 @@ def numeric_heatmap_figure(
             raise ValueError("Choose a column to sort the observations by.")
         raw = raw.loc[data[sort_by].sort_values(ascending=not descending, na_position="last", kind="stable").index]
     scaled = scale_columns(raw, scaling)
+    obs_tree = var_tree = None
     if row_order == "Cluster":
         if len(scaled) > MAX_CLUSTER_ROWS:
             raise ValueError(
                 f"Clustering is limited to {MAX_CLUSTER_ROWS} observations ({len(scaled)} given); "
                 "subsample the data in Home or use another row order."
             )
-        order = _cluster_order(scaled)
-        raw, scaled = raw.iloc[order], scaled.iloc[order]
+        if len(scaled) >= 3:
+            obs_tree = cluster_tree(scaled.to_numpy(), method=linkage)
+            order = leaf_order(obs_tree)
+            raw, scaled = raw.iloc[order], scaled.iloc[order]
     if cluster_columns and len(numeric) > 2:
-        order = _cluster_order(scaled.T)
+        var_tree = cluster_tree(scaled.T.to_numpy(), method=linkage, distance=variable_distance)
+        order = leaf_order(var_tree)
         raw, scaled = raw.iloc[:, order], scaled.iloc[:, order]
 
     observations = [str(i) for i in raw.index]
@@ -609,6 +609,112 @@ def numeric_heatmap_figure(
     obs_axis = "xaxis" if variables_on == "y" else "yaxis"
     if len(observations) > 60:
         fig.update_layout({obs_axis: dict(nticks=30)})
+    if dendrograms:
+        on_y, on_x = (var_tree, obs_tree) if variables_on == "y" else (obs_tree, var_tree)
+        add_dendrograms(fig, rows=on_y, columns=on_x)
+    return fig
+
+
+# Dendrograms take this share of the figure beside (rows) and above (columns) the matrix.
+DENDROGRAM_SHARE = 0.14
+DENDROGRAM_GAP = 0.006
+DENDROGRAM_LINE = dict(color="#555555", width=1)
+TREE_DISTANCES = ("euclidean", "correlation", "absolute", "precomputed")
+
+
+def cluster_tree(matrix, method: str = "average", distance: str = "euclidean") -> np.ndarray:
+    """Hierarchical clustering (a SciPy linkage matrix) of the rows of ``matrix``.
+
+    ``distance``: "euclidean" (missing values filled with column means), "correlation"
+    (1 - r between rows), "absolute" (1 - |r|: opposite rows count as alike) or
+    "precomputed" (``matrix`` is already a square distance matrix)."""
+    from scipy.cluster import hierarchy
+    from scipy.spatial.distance import pdist, squareform
+
+    if distance not in TREE_DISTANCES:
+        raise ValueError(f"Unknown distance: {distance!r}. Use one of {', '.join(TREE_DISTANCES)}.")
+    values = np.asarray(matrix, dtype=float)
+    if distance == "precomputed":
+        square = values
+    elif distance == "euclidean":
+        frame = pd.DataFrame(values)
+        return hierarchy.linkage(frame.fillna(frame.mean()).fillna(0).to_numpy(), method=method)
+    else:
+        r = np.nan_to_num(pd.DataFrame(values.T).corr().to_numpy(), nan=0.0)
+        square = 1 - (np.abs(r) if distance == "absolute" else r)
+    square = np.clip((square + square.T) / 2, 0, None)
+    np.fill_diagonal(square, 0)
+    return hierarchy.linkage(squareform(square, checks=False), method=method)
+
+
+def leaf_order(tree: np.ndarray) -> list[int]:
+    """The rows of a clustering in the order its dendrogram draws them."""
+    from scipy.cluster import hierarchy
+
+    return list(hierarchy.leaves_list(tree))
+
+
+def _tree_lines(tree: np.ndarray, across: bool) -> tuple[list, list]:
+    """A dendrogram as one line trace's x and y; leaf k sits at position k. ``across``:
+    leaves along x (a tree above the matrix), else along y (a tree beside it)."""
+    from scipy.cluster import hierarchy
+
+    drawn = hierarchy.dendrogram(tree, no_plot=True)
+    xs: list = []
+    ys: list = []
+    for icoord, dcoord in zip(drawn["icoord"], drawn["dcoord"]):
+        position = [(v - 5) / 10 for v in icoord]  # SciPy puts leaf k at 10k + 5.
+        a, b = (position, dcoord) if across else (dcoord, position)
+        xs += [*a, None]
+        ys += [*b, None]
+    return xs, ys
+
+
+def add_dendrograms(fig: go.Figure, rows=None, columns=None) -> go.Figure:
+    """Draw the trees of a one-heatmap figure: ``rows``' on the left, ``columns``' on top.
+
+    The heatmap's rows and columns must already be in the trees' leaf order. The row
+    labels move to the right of the matrix, out of the tree's way."""
+    if rows is None and columns is None:
+        return fig
+    left = DENDROGRAM_SHARE if rows is not None else 0
+    top = DENDROGRAM_SHARE if columns is not None else 0
+    x_domain = [left + DENDROGRAM_GAP if left else 0, 1]
+    y_domain = [0, 1 - top - DENDROGRAM_GAP if top else 1]
+    fig.update_layout(xaxis=dict(domain=x_domain), yaxis=dict(domain=y_domain))
+    hidden = dict(showgrid=False, zeroline=False, showticklabels=False, ticks="", showline=False, title=None)
+    tree = dict(mode="lines", line=DENDROGRAM_LINE, hoverinfo="skip", showlegend=False)
+    if columns is not None:
+        xs, ys = _tree_lines(columns, across=True)
+        fig.add_trace(go.Scatter(x=xs, y=ys, xaxis="x3", yaxis="y3", **tree))
+        n = len(columns) + 1
+        fig.update_layout(
+            xaxis3=dict(domain=x_domain, anchor="y3", range=[-0.5, n - 0.5], **hidden),
+            yaxis3=dict(domain=[1 - top, 1], anchor="x3", rangemode="tozero", **hidden),
+        )
+    if rows is not None:
+        xs, ys = _tree_lines(rows, across=False)
+        fig.add_trace(go.Scatter(x=xs, y=ys, xaxis="x2", yaxis="y2", **tree))
+        n = len(rows) + 1
+        flipped = fig.layout.yaxis.autorange == "reversed"
+        fig.update_layout(
+            xaxis2=dict(domain=[0, left], anchor="y2", autorange="reversed", **hidden),
+            yaxis2=dict(domain=y_domain, anchor="x2", range=[n - 0.5, -0.5] if flipped else [-0.5, n - 0.5], **hidden),
+            yaxis=dict(side="right"),
+        )
+        # The labels now sit right of the matrix; the colour bar goes to the figure's
+        # right edge, past them (pixels, so it holds at any width).
+        heat = fig.data[0]
+        labels = [str(v) for v in (heat.y if heat.y is not None else [])]
+        label_px = 7 * max((len(v) for v in labels), default=4) + 16
+        if fig.layout.yaxis.title.text:
+            label_px += 26
+        fig.update_layout(margin=dict(r=label_px + 100))
+        try:
+            heat.colorbar.update(xref="container", x=1, xanchor="right", xpad=12)
+        except ValueError:  # Plotly before 5.15: no container position.
+            heat.colorbar.x = 1.3
+    fig.update_layout(plot_bgcolor="white")
     return fig
 
 

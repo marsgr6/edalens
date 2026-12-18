@@ -64,9 +64,17 @@ def test_each_tool_returns_a_result_with_a_chart_and_code(plot):
     result = spec.func(frame(), **CALLS[plot])
     assert isinstance(result, Result) and result.tool == f"viz.{spec.tool}"
     assert isinstance(result.figure("chart"), go.Figure) and result.figure().data
-    # density2d and regression are shortcuts for scatter: their code shows the scatter call.
-    tool = "scatter" if spec.tool in ("density2d", "regression") else spec.tool
+    # Shortcuts show the call of the plot they open: scatter or heatmap.
+    tool = SHORTCUT_OF.get(spec.tool, spec.tool)
     assert f"eda.viz.{tool}(df" in result.values["code"]
+
+
+SHORTCUT_OF = {
+    "density2d": "scatter",
+    "regression": "scatter",
+    "correlation": "heatmap",
+    "clustermap": "heatmap",
+}
 
 
 @pytest.mark.parametrize("plot", list(viz.PLOTS))
@@ -325,9 +333,15 @@ def test_the_page_draws_every_plot_with_its_code(plot):
     assert not app.exception, app.exception
     assert app.get("plotly_chart"), [w.value for w in app.warning]
     codes = [c.value for c in app.code]
-    # Density 2 and regression open as scatter with their layer on.
-    layer = {"density 2": "density='hist'", "regression": "fit='polynomial'"}.get(plot)
-    tool = "scatter" if layer else viz.PLOTS[plot].tool
+    # Density 2 and regression open as scatter with their layer on; correlation and
+    # clustermap as the heatmap's correlation view.
+    layer = {
+        "density 2": "density='hist'",
+        "regression": "fit='polynomial'",
+        "correlation": "show='correlation'",
+        "clustermap": "cluster_columns=True",
+    }.get(plot)
+    tool = SHORTCUT_OF.get(viz.PLOTS[plot].tool, viz.PLOTS[plot].tool)
     assert any(f"eda.viz.{tool}(df" in c and (layer or "") in c for c in codes), codes
 
 
@@ -586,3 +600,133 @@ def test_the_right_margin_is_narrower_than_plotly_express_makes_it():
         for n in boxes
         if n.startswith("xaxis") and boxes[n].domain and boxes[n].domain[0] > 0.5
     )  # Boxes side by side get more room.
+
+
+# -- Heatmap views -------------------------------------------------------------------------
+def wine():
+    from sklearn.datasets import load_wine
+
+    return load_wine(as_frame=True).frame.drop(columns="target")
+
+
+def test_clustered_correlations_follow_their_dendrogram():
+    from scipy.cluster import hierarchy
+
+    r = viz.heatmap(wine(), show="correlation", cluster_columns=True)
+    fig, matrix = r.figure(), r.table("summary")
+    heat, *trees = fig.data
+    assert heat.type == "heatmap" and len(trees) == 2  # Beside and above.
+    assert list(heat.x) == list(heat.y) == [str(c) for c in matrix.columns]
+    assert list(matrix.index) == list(matrix.columns)  # Still square and symmetric.
+    # The matrix is in the tree's leaf order: rebuild it from 1 - r.
+    full = wine().corr()
+    tree = hierarchy.linkage(
+        __import__("scipy.spatial.distance", fromlist=["squareform"]).squareform(
+            (1 - full).clip(lower=0).to_numpy(), checks=False
+        ),
+        method="average",
+    )
+    assert list(matrix.columns) == list(full.columns[hierarchy.leaves_list(tree)])
+    # Leaves sit at 0..n-1 on axes the size of the matrix.
+    n = len(matrix)
+    assert fig.layout.xaxis3.range == (-0.5, n - 0.5)
+    assert fig.layout.yaxis2.range == (n - 0.5, -0.5)  # Rows run top-down.
+    leaves = {round(v, 6) for v in trees[0].x if v is not None and v == int(v)}
+    assert leaves <= set(range(n)) and len(leaves) == n
+    assert heat.zmin == -1 and heat.zmax == 1 and heat.colorscale[0][1] != "#440154"
+
+
+def test_correlation_and_clustermap_are_heatmap_shortcuts():
+    plain = viz.correlation(wine(), method="spearman")
+    assert plain.tool == "viz.correlation" and len(plain.figure().data) == 1
+    assert "show='correlation', method='spearman'" in plain.values["code"]
+    clustered = viz.clustermap(wine(), linkage="complete")
+    assert clustered.tool == "viz.clustermap" and len(clustered.figure().data) == 3
+    assert "Ward" in " ".join(
+        n.text for n in viz.clustermap(wine(), linkage="ward").notes
+    )
+    no_trees = viz.heatmap(
+        wine(), show="correlation", cluster_columns=True, dendrograms=False
+    )
+    assert len(no_trees.figure().data) == 1
+    absolute = viz.heatmap(
+        wine(), show="correlation", cluster_columns=True, variable_distance="absolute"
+    )
+    assert "1 − |r|" in absolute.title
+    with pytest.raises(EDALensError, match="1 − r"):
+        viz.heatmap(
+            wine(),
+            show="correlation",
+            cluster_columns=True,
+            variable_distance="euclidean",
+        )
+
+
+def test_distances_between_variables_or_observations():
+    data = wine()
+    variables = viz.heatmap(data, show="distance", colorscale="Blues")
+    matrix = variables.table("summary")
+    assert matrix.shape == (13, 13) and np.allclose(np.diag(matrix), 0)
+    assert np.allclose(matrix, matrix.T) and variables.figure().data[0].colorscale
+    rows = viz.heatmap(
+        data.iloc[:30], show="distance", between="observations", row_order="cluster"
+    )
+    assert rows.table("summary").shape == (30, 30) and len(rows.figure().data) == 3
+    big = pd.concat([data] * 6, ignore_index=True)  # 1068 rows
+    sampled = viz.heatmap(big, show="distance", between="observations")
+    assert len(sampled.table("summary")) == viz.MAX_DISTANCE_ROWS
+    assert "distance_sampled" in [n.code for n in sampled.notes]
+
+
+def test_values_view_gets_a_tree_on_each_clustered_axis():
+    data = wine().iloc[:40]
+    both = viz.heatmap(data, row_order="cluster", cluster_columns=True)
+    heat, *trees = both.figure().data
+    assert len(trees) == 2 and heat.zmid == 0  # Z-scores on a diverging scale.
+    one = viz.heatmap(data, row_order="cluster", variables_on="x").figure()
+    assert len(one.data) == 2 and one.data[1].yaxis == "y2"  # Observations on y: left.
+    assert viz.heatmap(data).figure().data[0].colorscale  # Unclustered: no trees.
+    assert len(viz.heatmap(data).figure().data) == 1
+
+
+def test_the_heatmap_page_shortcuts_and_views():
+    import json
+
+    app = page("heatmap")
+    assert not app.exception and "correlation" not in [
+        o for s in app.selectbox if s.label == "Plot" for o in s.options
+    ]
+    show = next(r for r in app.radio if r.label == "Show")
+    assert show.value == "Values" and len(app.get("plotly_chart")) == 1
+
+    def traces(app):
+        return json.loads(app.get("plotly_chart")[0].proto.spec)["data"]
+
+    next(b for b in app.button if b.label == "Clustered").click().run()
+    assert next(r for r in app.radio if r.label == "Show").value == "Correlation"
+    assert [t["type"] for t in traces(app)] == ["heatmap", "scatter", "scatter"]
+    codes = [c.value for c in app.code]
+    assert any("show='correlation', cluster_columns=True" in c for c in codes)
+
+    next(b for b in app.button if b.label == "Correlation").click().run()
+    assert len(traces(app)) == 1
+    assert any("px.imshow" in c.value for c in app.code)  # Plotly code too.
+
+    next(r for r in app.radio if r.label == "Show").set_value("Distance").run()
+    next(r for r in app.radio if r.label == "Between").set_value("Observations").run()
+    assert not app.exception and traces(app)[0]["type"] == "heatmap"
+
+
+def test_an_old_clustermap_session_opens_the_clustered_heatmap():
+    app = page("clustermap")
+    assert not app.exception
+    assert app.session_state["_plot_type_selector"] == "heatmap"
+    assert next(r for r in app.radio if r.label == "Show").value == "Correlation"
+    assert app.session_state["heatmap_cluster_variables"] is True
+
+
+def test_clustering_many_observations_uses_a_sample():
+    data = pd.concat([wine()] * 30, ignore_index=True)  # 5340 rows
+    result = viz.heatmap(data, row_order="cluster")
+    assert len(result.figure().data[0].x) == 5000
+    assert "cluster_sampled" in [n.code for n in result.notes]

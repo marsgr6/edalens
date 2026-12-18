@@ -144,10 +144,11 @@ def simple(function: str, prep: Optional[str] = None, note: Optional[str] = None
     return script(prep, px_call(function, **kwargs), note)
 
 
-def correlation(drop_constant: bool = True) -> str:
+def correlation(drop_constant: bool = True, method: str = "pearson", colorscale=None) -> str:
     prep = "numbers = df.select_dtypes('number')"
     if drop_constant:
         prep += "\nnumbers = numbers.loc[:, numbers.nunique() > 1]"
-    figure = ("fig = px.imshow(numbers.corr(), text_auto=True, color_continuous_scale='Viridis',\n"
-              "                title='Correlation Matrix', width=800, height=600)")
+    corr = "numbers.corr()" if method == "pearson" else f"numbers.corr(method={method!r})"
+    figure = (f"fig = px.imshow({corr}, text_auto='.2f', color_continuous_scale={colorscale or 'RdBu_r'!r},\n"
+              "                zmin=-1, zmax=1, title='Correlation matrix', width=800, height=700)")
     return script(prep, figure)

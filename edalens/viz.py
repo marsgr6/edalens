@@ -74,7 +74,12 @@ from edalens.utils.plot_utils import (
     histogram_weights,
     line_summary,
     line_widths,
+    MAX_CLUSTER_ROWS,
+    add_dendrograms,
+    cluster_tree,
+    leaf_order,
     numeric_heatmap_figure,
+    scale_columns,
     ohlc_frame,
     regression_stats,
     rug_trace,
@@ -2717,82 +2722,38 @@ CORRELATION_METHODS = ("pearson", "spearman", "kendall")
 LINKAGE_METHODS = ("average", "complete", "single", "ward")
 
 
-def correlation(
-    data, *, columns=None, method="pearson", colorscale="Viridis"
-) -> Result:
+def correlation(data, *, columns=None, method="pearson", colorscale=None) -> Result:
     """The correlation matrix of the numeric columns (or ``columns``), constant ones dropped.
-    ``method``: "pearson", "spearman" or "kendall". The matrix is ``table("summary")``."""
-    params = dict(columns=columns, method=method, colorscale=colorscale)
-    frame, _ = _frame(data)
-    method = _choice("method", method, {m: m for m in CORRELATION_METHODS})
-    corr_matrix = _numeric_matrix(frame, columns).corr(method=method)
-    fig = px.imshow(
-        corr_matrix,
-        text_auto=True,
-        color_continuous_scale=colorscale,
-        title="Correlation Matrix",
-        width=800,
-        height=600,
+    ``method``: "pearson", "spearman" or "kendall". The matrix is ``table("summary")``.
+
+    A shortcut for :func:`heatmap` with ``show="correlation"``."""
+    result = heatmap(
+        data, show="correlation", columns=columns, method=method, colorscale=colorscale
     )
-    return _result(
-        "correlation",
-        "Correlation Matrix",
-        fig,
-        params,
-        _defaults(correlation),
-        corr_matrix,
-    )
+    result.tool = "viz.correlation"
+    return result
 
 
 def clustermap(
-    data, *, columns=None, method="pearson", linkage="average", colorscale="Viridis"
+    data, *, columns=None, method="pearson", linkage="average", colorscale=None
 ) -> Result:
-    """The correlation matrix with similar columns next to each other (hierarchical
-    clustering; ``linkage``: "average", "complete", "single" or "ward"). The reordered
-    matrix is ``table("summary")``."""
-    from scipy.cluster import hierarchy
+    """The correlation matrix with similar columns next to each other and their
+    dendrograms (hierarchical clustering by 1 - r; ``linkage``: "average", "complete",
+    "single" or "ward"). The reordered matrix is ``table("summary")``.
 
-    params = dict(
-        columns=columns, method=method, linkage=linkage, colorscale=colorscale
+    A shortcut for :func:`heatmap` with ``show="correlation"`` and
+    ``cluster_columns=True``."""
+    result = heatmap(
+        data,
+        show="correlation",
+        columns=columns,
+        method=method,
+        cluster_columns=True,
+        linkage=linkage,
+        colorscale=colorscale,
     )
-    frame, _ = _frame(data)
-    method = _choice("method", method, {m: m for m in CORRELATION_METHODS})
-    linkage = _choice("linkage", linkage, {m: m for m in LINKAGE_METHODS})
-    corr_matrix = _numeric_matrix(frame, columns).dropna().corr(method=method)
-    if corr_matrix.isna().any().any():
-        raise EDALensError("Some correlations are undefined (too few complete rows).")
-    row_order = hierarchy.leaves_list(hierarchy.linkage(corr_matrix, method=linkage))
-    col_order = hierarchy.leaves_list(hierarchy.linkage(corr_matrix.T, method=linkage))
-    corr_matrix = corr_matrix.iloc[row_order, col_order]
-    labels = corr_matrix.columns
-    fig = go.Figure(
-        go.Heatmap(
-            z=corr_matrix.values,
-            x=labels,
-            y=labels,
-            colorscale=colorscale,
-            showscale=True,
-            text=corr_matrix.values.round(2),
-            texttemplate="%{text}",
-            textfont={"size": 10},
-        )
-    )
-    fig.update_layout(
-        title="Clustermap with Clustering",
-        width=800,
-        height=800,
-        xaxis=dict(side="top", showticklabels=True),
-        yaxis=dict(showticklabels=True),
-        showlegend=False,
-    )
-    return _result(
-        "clustermap",
-        "Clustermap with Clustering",
-        fig,
-        params,
-        _defaults(clustermap),
-        corr_matrix,
-    )
+    result.tool = "viz.clustermap"
+    return result
 
 
 # -- Missing values ------------------------------------------------------------------------
@@ -2961,6 +2922,155 @@ def missing(data, *, kind="matrix", hide_complete=False) -> Result:
 # -- Heatmap -------------------------------------------------------------------------------
 HEATMAP_SCALING_IDS = dict(zip(("none", "zscore", "minmax"), HEATMAP_SCALINGS))
 HEATMAP_ROW_ORDER_IDS = dict(zip(("original", "sort", "cluster"), HEATMAP_ROW_ORDERS))
+HEATMAP_SHOW_IDS = {
+    "values": "Values",
+    "correlation": "Correlation",
+    "distance": "Distance",
+    "category": "By category",
+}
+DISTANCE_BETWEEN_IDS = {"variables": "Variables", "observations": "Observations"}
+VARIABLE_DISTANCE_IDS = {
+    "correlation": "1 − r",
+    "absolute": "1 − |r|",
+    "euclidean": "Euclidean",
+}
+MAX_DISTANCE_ROWS = (
+    1000  # An observations x observations matrix has this squared cells.
+)
+VALUES_SHOWN_UP_TO = 20  # Variables; more and the numbers in the cells get unreadable.
+
+
+def _square_figure(
+    matrix, tree, *, title, measure, colorscale, zmin, zmax, zmid, show_values, trees
+):
+    """A square matrix as a heatmap, in the tree's order with its dendrograms."""
+    if tree is not None:
+        order = leaf_order(tree)
+        matrix = matrix.iloc[order, order]
+    labels = [str(c) for c in matrix.columns]
+    z = matrix.to_numpy(dtype=float)
+    n = len(labels)
+    show_values = n <= VALUES_SHOWN_UP_TO if show_values is None else show_values
+    heat = go.Heatmap(
+        z=z,
+        x=labels,
+        y=labels,
+        colorscale=colorscale,
+        zmin=zmin,
+        zmax=zmax,
+        zmid=zmid,
+        colorbar=dict(title=measure),
+        hovertemplate=f"%{{y}} · %{{x}}<br>{measure}: %{{z:.3f}}<extra></extra>",
+        hoverongaps=False,
+    )
+    if show_values:
+        heat.update(text=np.round(z, 2), texttemplate="%{text}", textfont=dict(size=10))
+    fig = go.Figure(heat)
+    side = int(np.clip(26 * n + 300, 520, 1100))
+    fig.update_layout(
+        title=title,
+        width=side + 180,
+        height=side,
+        xaxis=dict(type="category", tickangle=-45 if n > 6 else 0),
+        yaxis=dict(type="category", autorange="reversed"),
+        plot_bgcolor="white",
+    )
+    if trees and tree is not None:
+        add_dendrograms(fig, rows=tree, columns=tree)
+    return fig, matrix
+
+
+def _correlation_view(
+    frame, result, *, columns, method, cluster, distance, linkage, **figure
+):
+    method = _choice("method", method, {m: m for m in CORRELATION_METHODS})
+    r = _numeric_matrix(frame, columns).corr(method=method)
+    tree = None
+    if cluster:
+        distance = distance or "correlation"
+        if distance not in ("correlation", "absolute"):
+            raise EDALensError(
+                "Correlations cluster by 1 − r ('correlation') or 1 − |r| ('absolute')."
+            )
+        if r.isna().any().any():
+            raise EDALensError(
+                "Some correlations are undefined (too few complete rows), so the "
+                "variables can't be clustered."
+            )
+        if linkage == "ward":
+            result.note(
+                "info",
+                "Ward linkage assumes Euclidean distances; with 1 − r it is an "
+                "approximation.",
+                "ward_on_correlation",
+            )
+        gap = 1 - (r.abs() if distance == "absolute" else r)
+        tree = cluster_tree(gap.to_numpy(), method=linkage, distance="precomputed")
+    title = f"Correlation matrix ({method})"
+    if tree is not None:
+        title += ", clustered by " + VARIABLE_DISTANCE_IDS[distance]
+    return _square_figure(
+        r,
+        tree,
+        title=title,
+        measure="r",
+        zmin=-1,
+        zmax=1,
+        zmid=None,
+        **{**figure, "colorscale": figure["colorscale"] or "RdBu_r"},
+    )
+
+
+def _distance_view(
+    frame, result, *, columns, between, scaling, cluster, linkage, seed, **figure
+):
+    from scipy.spatial.distance import pdist, squareform
+
+    between = _choice("between", between, DISTANCE_BETWEEN_IDS)
+    scaling_ = _choice("scaling", scaling, HEATMAP_SCALING_IDS)
+    numeric = _numeric_matrix(frame, columns)
+    if between == "Observations" and len(numeric) > MAX_DISTANCE_ROWS:
+        numeric = numeric.sample(MAX_DISTANCE_ROWS, random_state=seed)
+        result.note(
+            "info",
+            f"Distances between {MAX_DISTANCE_ROWS} randomly chosen observations "
+            f"(of {len(frame)}).",
+            "distance_sampled",
+        )
+    scaled = scale_columns(numeric.astype(float), scaling_)
+    if scaled.isna().any().any():
+        result.note(
+            "info",
+            "Missing values count as the column's mean.",
+            "distance_filled",
+        )
+        scaled = scaled.fillna(scaled.mean()).fillna(0)
+    items = scaled.T if between == "Variables" else scaled
+    labels = (
+        [str(c) for c in items.index]
+        if items.index.is_unique
+        else [f"#{i}" for i in range(len(items))]
+    )
+    gaps = pd.DataFrame(
+        squareform(pdist(items.to_numpy())), index=labels, columns=labels
+    )
+    tree = None
+    if cluster and len(gaps) >= 3:
+        tree = cluster_tree(gaps.to_numpy(), method=linkage, distance="precomputed")
+    scale_note = "" if scaling_ == "None" else f" of {scaling_.lower()} values"
+    title = f"Euclidean distance between {between.lower()}{scale_note}"
+    if tree is not None:
+        title += ", clustered"
+    return _square_figure(
+        gaps,
+        tree,
+        title=title,
+        measure="distance",
+        zmin=0,
+        zmax=None,
+        zmid=None,
+        **{**figure, "colorscale": figure["colorscale"] or "Viridis"},
+    )
 
 
 def heatmap(
@@ -2968,44 +3078,124 @@ def heatmap(
     x=None,
     y=None,
     *,
+    show=None,
     columns=None,
+    method="pearson",
+    between="variables",
     scaling="zscore",
     row_order="original",
     sort_by=None,
     descending=False,
     cluster_columns=False,
+    variable_distance=None,
+    linkage="average",
+    dendrograms=True,
+    show_values=None,
     variables_on="y",
-    colorscale="Viridis",
+    colorscale=None,
     orders=None,
+    seed=0,
     strict=True,
 ) -> Result:
-    """Without ``x``: every observation's values of the numeric ``columns`` as colours
-    (``scaling`` "none", "zscore" or "minmax" per column; ``row_order`` "original",
-    "sort" by ``sort_by`` or "cluster"; ``variables_on`` "y" or "x"). With a categorical
-    ``x``: numeric ``y`` per category (rows) and observation (columns)."""
+    """A matrix as colours. ``show``:
+
+    - **"values"** (the default without ``x``): every observation's values of the numeric
+      ``columns`` (``scaling`` "none", "zscore" or "minmax" per column; ``row_order``
+      "original", "sort" by ``sort_by`` or "cluster"; ``cluster_columns`` groups similar
+      variables, by ``variable_distance`` "euclidean", "correlation" (1 - r) or "absolute"
+      (1 - |r|); ``variables_on`` "y" or "x").
+    - **"correlation"**: variables x variables, r by ``method`` ("pearson", "spearman",
+      "kendall"); ``cluster_columns`` groups them by 1 - r (or 1 - |r|).
+    - **"distance"**: Euclidean distances (of ``scaling``-ed values) ``between``
+      "variables" or "observations" (up to 1000, sampled beyond); ``cluster_columns``
+      groups variables, ``row_order="cluster"`` observations.
+    - **"category"** (the default with ``x``): numeric ``y`` per category of ``x`` (rows)
+      and observation (columns).
+
+    Clustering uses ``linkage`` ("average", "complete", "single", "ward") and
+    ``dendrograms`` draws the trees beside the matrix. ``show_values``: the numbers in
+    the cells (default: up to 20 variables). ``colorscale``: any Plotly scale; the default
+    is diverging around 0 for correlations and z-scores, Viridis otherwise. Correlations
+    and distances are ``table("summary")``, in the order drawn."""
     params = dict(
         x=x,
         y=y,
+        show=show,
         columns=columns,
+        method=method,
+        between=between,
         scaling=scaling,
         row_order=row_order,
         sort_by=sort_by,
         descending=descending,
         cluster_columns=cluster_columns,
+        variable_distance=variable_distance,
+        linkage=linkage,
+        dendrograms=dendrograms,
+        show_values=show_values,
         variables_on=variables_on,
         colorscale=colorscale,
         orders=orders,
+        seed=seed,
         strict=strict,
     )
     plot_data, start = _frame(data)
+    show_ = _choice(
+        "show", show or ("category" if x is not None else "values"), HEATMAP_SHOW_IDS
+    )
+    linkage = _choice("linkage", linkage, {m: m for m in LINKAGE_METHODS})
+    if variable_distance is not None:
+        _choice("variable_distance", variable_distance, VARIABLE_DISTANCE_IDS)
+    if show_ in ("Correlation", "Distance"):
+        result = Result("viz.heatmap", "", params=params)
+        figure = dict(colorscale=colorscale, show_values=show_values, trees=dendrograms)
+        if show_ == "Correlation":
+            fig, matrix = _correlation_view(
+                plot_data,
+                result,
+                columns=columns,
+                method=method,
+                cluster=cluster_columns,
+                distance=variable_distance,
+                linkage=linkage,
+                **figure,
+            )
+        else:
+            observations = _choice("between", between, DISTANCE_BETWEEN_IDS)
+            fig, matrix = _distance_view(
+                plot_data,
+                result,
+                columns=columns,
+                between=between,
+                scaling=scaling,
+                cluster=(row_order == "cluster")
+                if observations == "Observations"
+                else cluster_columns,
+                linkage=linkage,
+                seed=seed,
+                **figure,
+            )
+        result.title = fig.layout.title.text
+        result.figures["chart"] = fig
+        result.tables["summary"] = matrix
+        result.values["code"] = _code("heatmap", params, _defaults(heatmap))
+        return result
     check_mapping("heatmap", plot_data, strict, x=x, y=y)
-    cat_var, num_var = x, y
-    if cat_var is None:
+    if show_ == "Values":
         scaling_ = _choice("scaling", scaling, HEATMAP_SCALING_IDS)
         order_ = _choice("row_order", row_order, HEATMAP_ROW_ORDER_IDS)
         if order_ == "Sort by column" and sort_by is None:
             raise EDALensError("row_order='sort' needs sort_by (a column).")
         numeric = [c for c in core.numeric_columns(plot_data) if c in plot_data.columns]
+        sampled = None
+        if order_ == "Cluster" and len(plot_data) > MAX_CLUSTER_ROWS:
+            # A random subset, kept in the data's order before it is clustered.
+            sampled = plot_data.sample(MAX_CLUSTER_ROWS, random_state=seed).sort_index()
+            note = (
+                f"Clustered {MAX_CLUSTER_ROWS} randomly chosen observations "
+                f"(of {len(plot_data)})."
+            )
+            plot_data = sampled
         try:
             fig = numeric_heatmap_figure(
                 plot_data,
@@ -3018,17 +3208,27 @@ def heatmap(
                 variables_on=_choice(
                     "variables_on", variables_on, {"y": "y", "x": "x"}
                 ),
-                colorscale=colorscale,
+                colorscale=colorscale
+                or ("RdBu_r" if scaling_ == "Z-score" else "Viridis"),
+                linkage=linkage,
+                variable_distance=variable_distance or "euclidean",
+                dendrograms=dendrograms,
             )
         except ValueError as exc:
             raise EDALensError(str(exc)) from exc
-        return _result(
+        result = _result(
             "heatmap",
             fig.layout.title.text or "Heatmap",
             fig,
             params,
             _defaults(heatmap),
         )
+        if sampled is not None:
+            result.note("info", note, "cluster_sampled")
+        return result
+    cat_var, num_var = x, y
+    if cat_var is None:
+        raise EDALensError("show='category' needs a categorical x and a numeric y.")
     if num_var is None or not pd.api.types.is_numeric_dtype(plot_data[num_var]):
         raise EDALensError(
             "Please select a valid numerical Y variable for Heatmap mode."
@@ -3048,7 +3248,7 @@ def heatmap(
         labels=dict(x="Observations", y=cat_var, color="Value"),
         x=x_labels,
         y=y_labels,
-        color_continuous_scale=colorscale,
+        color_continuous_scale=colorscale or "Viridis",
         title=title,
         width=800,
         height=max(600, len(y_labels) * 20),

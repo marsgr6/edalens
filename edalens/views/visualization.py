@@ -59,7 +59,7 @@ def visualization(plots=None):
     # Define plot types
     PLOT_TYPES = [
         'bars', 'boxes', 'lineplot', 'histogram', 'density 1',
-        'scatter', 'catplot', 'missingno', 'correlation', 'clustermap',
+        'scatter', 'catplot', 'missingno',
         'pairplot', "heatmap", 'ridges', 'candlestick', 'waterfall'
     ]
 
@@ -68,20 +68,23 @@ def visualization(plots=None):
             'bars', 'boxes', 'histogram',
             'scatter', 'catplot', 'missingno'
         ]
-    # Density 2 and regression are scatter with its Density or Fit layer on: a module or a
-    # saved session that names them opens scatter with that layer.
+    # Density 2 and regression are scatter with a layer on; correlation and clustermap are
+    # heatmap views. A module or a saved session that names them opens that plot instead.
     if plots:
-        presets = [SCATTER_PRESET_OF[p] for p in plots if p in SCATTER_PRESET_OF]
-        plots = list(dict.fromkeys("scatter" if p in SCATTER_PRESET_OF else p for p in plots))
-        if presets and st.session_state.get("scatter_module_preset") != presets[0]:
-            st.session_state["scatter_module_preset"] = presets[0]
-            apply_scatter_preset(presets[0])
+        for target in ("scatter", "heatmap"):
+            presets = [PLOT_PRESET_OF[p][1] for p in plots if PLOT_PRESET_OF.get(p, ("",))[0] == target]
+            if presets and st.session_state.get(f"{target}_module_preset") != presets[0]:
+                st.session_state[f"{target}_module_preset"] = presets[0]
+                apply_plot_preset(target, presets[0])
+        plots = list(dict.fromkeys(PLOT_PRESET_OF.get(p, (p,))[0] for p in plots))
     for key in ("_plot_type_selector",):
-        if st.session_state.get(key) in SCATTER_PRESET_OF:
-            apply_scatter_preset(SCATTER_PRESET_OF[st.session_state[key]])
-            st.session_state[key] = "scatter"
-    if st.session_state.get("viz_state", {}).get("plot_type") in SCATTER_PRESET_OF:
-        st.session_state.viz_state["plot_type"] = "scatter"
+        if st.session_state.get(key) in PLOT_PRESET_OF:
+            target, preset = PLOT_PRESET_OF[st.session_state[key]]
+            apply_plot_preset(target, preset)
+            st.session_state[key] = target
+    old_plot = st.session_state.get("viz_state", {}).get("plot_type")
+    if old_plot in PLOT_PRESET_OF:
+        st.session_state.viz_state["plot_type"] = PLOT_PRESET_OF[old_plot][0]
     if plots:
         available = [p for p in plots if p in PLOT_TYPES]
         if not available:
@@ -261,8 +264,6 @@ def visualization(plots=None):
         'scatter': '🌌 scatter',  # Represents a field of scattered points/stars 
         'catplot': '🔀 catplot', 
         'missingno': '🕳️ missingno', 
-        'correlation': '🔗 correlation',  # Represents attraction/linkage between variables
-        'clustermap': '🌳 clustermap',  # Represents a hierarchical tree/dendrogram structure
         'pairplot': '🪟 pairplot',      # Represents a matrix grid of window panes
         "heatmap": '🔥 heatmap', 
         'ridges': '🏔️ ridges',
@@ -382,21 +383,7 @@ def visualization(plots=None):
     # Plot rendering function
     def render_plot():
         # Non-interactive plot types
-        if plot_type == "correlation":
-            result = run(viz.correlation)
-            if result:
-                show(result, codegen.correlation())
-
-        elif plot_type == "clustermap":
-            with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                linkage = st.selectbox("Linkage", viz.LINKAGE_METHODS, index=0,
-                                       help="How the distance between groups of columns is measured when "
-                                            "they are clustered.")
-            result = run(viz.clustermap, linkage=linkage)
-            if result:
-                show(result)
-
-        elif plot_type == "pairplot":
+        if plot_type == "pairplot":
             result = run(viz.pairplot, color=global_hue, max_rows=max_rows, strict=strict)
             if result:
                 show(result)
@@ -789,39 +776,7 @@ def visualization(plots=None):
                     show(result)
 
             elif plot_type == 'heatmap':
-                cat_var = global_var_x if global_var_x != 'None' else None
-                num_var = global_var_y
-                options = {}
-
-                with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                    colormap = st.selectbox("Select Colormap", ["Viridis", "Plasma", "Inferno", "Magma", "Cividis", "Blues", "Reds", "Greens", "RdBu_r"], index=0)
-                    orders = {}
-                    if cat_var is not None and cat_var in data.columns:
-                        orders = custom_orders(data, [(cat_var, None)], label_format="Custom Order for {var}",
-                                               keep_empty=False)
-                    else:
-                        heatmap_numeric = [c for c in numeric_cols if c in data.columns]
-                        heatmap_cols = st.multiselect("Numeric Columns", heatmap_numeric, default=heatmap_numeric,
-                                                      help="Non-numeric columns are ignored.")
-                        scaling = st.selectbox("Scale Each Column", list(HEATMAP_SCALINGS), index=1,
-                                               help="Z-score / Min-max make columns with different units comparable. Hover always shows the original value.")
-                        row_order = st.selectbox("Observation Order", list(HEATMAP_ROW_ORDERS), index=0,
-                                                 help="Cluster groups similar observations together.")
-                        sort_by, descending = None, False
-                        if row_order == "Sort by column":
-                            sort_by = st.selectbox("Sort Observations By", data.columns.tolist())
-                            descending = st.checkbox("Descending", value=False)
-                        cluster_columns = st.checkbox("Cluster Columns", value=False, help="Place similar variables next to each other.")
-                        variables_on = st.radio("Variables On", ["Y axis", "X axis"], horizontal=True)
-                        options = dict(columns=heatmap_cols, scaling=ids(viz.HEATMAP_SCALING_IDS, scaling),
-                                       row_order=ids(viz.HEATMAP_ROW_ORDER_IDS, row_order), sort_by=sort_by,
-                                       descending=descending, cluster_columns=cluster_columns,
-                                       variables_on="y" if variables_on == "Y axis" else "x")
-
-                result = run(viz.heatmap, x=cat_var, y=num_var if cat_var else None, **options, colorscale=colormap,
-                             orders=orders or None, strict=False)
-                if result:
-                    show(result)
+                draw_heatmap(data, global_var_x, global_var_y, numeric_cols, custom_orders, run, show)
 
     if not data.empty:
         render_plot()
@@ -856,9 +811,144 @@ def regression_table(table, x, y, order):
         st.toast("Added the regression table to the report.", icon="➕")
 
 
+# -- Plots merged into others: the plot and the shortcut that redraws them ----------------
+PLOT_PRESET_OF = {
+    "density 2": ("scatter", "Density"),
+    "regression": ("scatter", "Trend"),
+    "correlation": ("heatmap", "Correlation"),
+    "clustermap": ("heatmap", "Clustered"),
+}
+
+
+def apply_plot_preset(plot, name):
+    """Set a plot's controls to one of its shortcuts."""
+    (apply_scatter_preset if plot == "scatter" else apply_heatmap_preset)(name)
+
+
+# -- heatmap: values, correlations, distances or a category, optionally clustered ---------
+HEATMAP_PRESETS = {
+    "Correlation": dict(heatmap_show="Correlation", heatmap_cluster_variables=False),
+    "Clustered": dict(heatmap_show="Correlation", heatmap_cluster_variables=True,
+                      heatmap_dendrograms=True),
+    "Values": dict(heatmap_show="Values", heatmap_observation_order="Cluster",
+                   heatmap_cluster_variables=True, heatmap_dendrograms=True),
+}
+HEATMAP_SHOW_HELP = {
+    "Values": "Every observation's values of the numeric columns (observations × variables).",
+    "Correlation": "How each pair of variables correlates (variables × variables).",
+    "Distance": "Euclidean distances between variables or between observations.",
+    "By category": "A numeric Y per category of X (rows) and observation (columns); pick X and Y above.",
+}
+HEATMAP_COLORSCALES = ("Auto", "Viridis", "Plasma", "Inferno", "Magma", "Cividis", "Blues", "Reds",
+                       "Greens", "YlOrRd", "RdBu_r", "RdBu", "PuOr", "Spectral", "Picnic", "Portland")
+
+
+def _id(mapping, label):
+    """An option's identifier in ``eda.viz`` for the page's label."""
+    return next((k for k, v in mapping.items() if v == label), label)
+
+
+def apply_heatmap_preset(name):
+    """Set heatmap's controls to a shortcut: Correlation, Clustered (was clustermap) or Values."""
+    st.session_state.update(HEATMAP_PRESETS[name])
+
+
+def draw_heatmap(data, x, y, numeric_cols, custom_orders, run, show):
+    """The heatmap: what it shows, then how its rows and columns are ordered or clustered."""
+    st.session_state.setdefault("heatmap_show", "Values")  # An X carried over from another plot doesn't pick the view.
+    for key, value in (("heatmap_cluster_variables", False), ("heatmap_observation_order", "Original"),
+                       ("heatmap_dendrograms", True)):
+        st.session_state.setdefault(key, value)
+    numeric = [c for c in numeric_cols if c in data.columns]
+    options, orders = {}, {}
+    with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
+        st.caption("Shortcuts")
+        # One per row: "Correlation" does not fit a third of the sidebar.
+        for name, tip in (("Correlation", "The correlation matrix (was correlation)."),
+                          ("Clustered", "Correlations with similar variables together and their "
+                                        "dendrograms (was clustermap)."),
+                          ("Values", "Observations × variables, both clustered.")):
+            st.button(name, key=f"heatmap_preset_{name}", on_click=apply_heatmap_preset, args=(name,),
+                      help=tip, use_container_width=True)
+        shown = st.radio("Show", list(viz.HEATMAP_SHOW_IDS.values()), key="heatmap_show",
+                         help="\n\n".join(f"**{k}**: {v}" for k, v in HEATMAP_SHOW_HELP.items()))
+        colorscale = st.selectbox("Colour scale", HEATMAP_COLORSCALES, index=0,
+                                  help="Auto: diverging around 0 for correlations and z-scores, Viridis otherwise.")
+        if shown != "By category":
+            options["columns"] = st.multiselect("Numeric Columns", numeric, default=numeric,
+                                                help="Non-numeric columns are ignored.")
+        if shown == "Correlation":
+            options["method"] = st.selectbox("Method", viz.CORRELATION_METHODS, index=0)
+        if shown == "Distance":
+            between = st.radio("Between", list(viz.DISTANCE_BETWEEN_IDS.values()), horizontal=True,
+                               help=f"Observations: up to {viz.MAX_DISTANCE_ROWS}, sampled beyond.")
+            options["between"] = _id(viz.DISTANCE_BETWEEN_IDS, between)
+        if shown in ("Values", "Distance"):
+            scaling = st.selectbox("Scale Each Column", list(HEATMAP_SCALINGS), index=1,
+                                   help="Z-score / Min-max make columns with different units comparable.")
+            options["scaling"] = _id(viz.HEATMAP_SCALING_IDS, scaling)
+        if shown == "Values":
+            variables_on = st.radio("Variables On", ["Y axis", "X axis"], horizontal=True)
+            options["variables_on"] = "y" if variables_on == "Y axis" else "x"
+        if shown in ("Correlation", "Distance"):
+            auto = len(options["columns"]) <= viz.VALUES_SHOWN_UP_TO
+            values = st.checkbox("Show values", value=auto, help="The number in each cell.")
+            options["show_values"] = None if values == auto else values
+        if shown == "By category" and x in data.columns:
+            orders = custom_orders(data, [(x, None)], label_format="Custom Order for {var}", keep_empty=False)
+
+    if shown != "By category":
+        on_observations = shown == "Values" or (shown == "Distance" and options["between"] == "observations")
+        on_variables = not (shown == "Distance" and options["between"] == "observations")
+        with st.sidebar.expander("🌳 Clusters", expanded=False):
+            if on_observations:
+                order_labels = list(HEATMAP_ROW_ORDERS) if shown == "Values" else ["Original", "Cluster"]
+                if st.session_state["heatmap_observation_order"] not in order_labels:
+                    st.session_state["heatmap_observation_order"] = "Original"
+                row_order = st.selectbox("Observation Order", order_labels, key="heatmap_observation_order",
+                                         help="Cluster puts similar observations together.")
+                options["row_order"] = _id(viz.HEATMAP_ROW_ORDER_IDS, row_order)
+                if row_order == "Sort by column":
+                    options["sort_by"] = st.selectbox("Sort Observations By", data.columns.tolist())
+                    options["descending"] = st.checkbox("Descending", value=False)
+            if on_variables:
+                cluster_vars = st.checkbox("Sort variables into clusters", key="heatmap_cluster_variables",
+                                           help="Similar variables next to each other.")
+                options["cluster_columns"] = cluster_vars
+                if shown in ("Values", "Correlation") and cluster_vars:
+                    choices = [v for k, v in viz.VARIABLE_DISTANCE_IDS.items()
+                               if shown == "Values" or k != "euclidean"]
+                    if shown == "Values":
+                        choices = [choices[-1], *choices[:-1]]  # Euclidean first.
+                    distance = st.selectbox("Variables compared by", choices, index=0,
+                                            help="1 − |r| puts strongly opposite variables together too.")
+                    chosen = _id(viz.VARIABLE_DISTANCE_IDS, distance)
+                    auto = "euclidean" if shown == "Values" else "correlation"
+                    options["variable_distance"] = None if chosen == auto else chosen  # Short code.
+            options["linkage"] = st.selectbox("Linkage", viz.LINKAGE_METHODS, index=0,
+                                              help="How the distance between two clusters is measured. "
+                                                   "Ward assumes Euclidean distances.")
+            options["dendrograms"] = st.checkbox("Show dendrograms", key="heatmap_dendrograms",
+                                                 help="The cluster tree beside each clustered axis.")
+
+    if options.get("columns") is not None and set(options["columns"]) == set(numeric):
+        options["columns"] = None  # All of them: the default, so the code stays short.
+    show_id = _id(viz.HEATMAP_SHOW_IDS, shown)
+    if show_id == "category" and x in (None, "None"):
+        st.info("Pick a categorical X and a numeric Y above for this view.")
+        return
+    result = run(viz.heatmap, x=x if show_id == "category" else None,
+                 y=y if show_id == "category" else None, show=show_id, **options,
+                 colorscale=None if colorscale == "Auto" else colorscale, orders=orders or None, strict=False)
+    if result:
+        plotly_code = None
+        if show_id == "correlation" and not options.get("cluster_columns"):
+            plotly_code = codegen.correlation(method=options["method"],
+                                              colorscale=None if colorscale == "Auto" else colorscale)
+        show(result, plotly_code)
+
+
 # -- scatter: points, density, fit and margins in layers ------------------------------------
-# The plots scatter took over, as the shortcut that redraws them.
-SCATTER_PRESET_OF = {"density 2": "Density", "regression": "Trend"}
 SCATTER_PRESETS = {
     "Points": dict(scatter_points=True, scatter_density="None", scatter_fit=[]),
     "Density": dict(scatter_points=False, scatter_density="2D histogram", scatter_fit=[]),
