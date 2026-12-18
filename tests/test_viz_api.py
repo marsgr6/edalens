@@ -697,7 +697,7 @@ def test_the_heatmap_page_shortcuts_and_views():
         o for s in app.selectbox if s.label == "Plot" for o in s.options
     ]
     show = next(r for r in app.radio if r.label == "Show")
-    assert show.value == "Values" and len(app.get("plotly_chart")) == 1
+    assert show.value == "Correlation" and len(app.get("plotly_chart")) == 1
 
     def traces(app):
         return json.loads(app.get("plotly_chart")[0].proto.spec)["data"]
