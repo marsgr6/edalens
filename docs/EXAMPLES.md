@@ -166,8 +166,16 @@ eda.viz.scatter(
 # Every pair of numeric columns
 eda.viz.pairplot(df, color="species").figure().show()
 
-# Correlations, clustered with Ward linkage
-eda.viz.clustermap(df, linkage="ward").figure().show()
+# Correlations, with similar variables together and their dendrograms
+eda.viz.clustermap(df).figure().show()
+
+# Observations x variables, both axes clustered, with dendrograms
+eda.viz.heatmap(df, row_order="cluster", cluster_columns=True).figure().show()
+
+# Euclidean distances between observations, clustered
+eda.viz.heatmap(
+    df, show="distance", between="observations", row_order="cluster"
+).figure().show()
 ```
 
 **Scatter in layers.** `scatter` draws points, a density, fitted lines and
