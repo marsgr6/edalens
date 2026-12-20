@@ -16,7 +16,15 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import edalens as eda
-from edalens.utils.apicode import LOAD_PROCESSED, ApiCode, Source, call, literal, result_code, viz_code
+from edalens.utils.apicode import (
+    LOAD_PROCESSED,
+    ApiCode,
+    Source,
+    call,
+    literal,
+    result_code,
+    viz_code,
+)
 from edalens.utils.report import IMAGE, PLOTLY, TABLE, TEXT, Report
 
 
@@ -25,13 +33,15 @@ def frame() -> pd.DataFrame:
     n = 150
     group = rng.choice(["a", "b", "c"], n)
     value = rng.gamma(4, 1, n) + np.where(group == "c", 2.0, 0.0)
-    return pd.DataFrame({
-        "value": value,
-        "other": value * 2 + rng.normal(0, 0.3, n),
-        "noise": rng.normal(0, 1, n),
-        "group": group,
-        "kind": np.where(group == "c", "x", rng.choice(["x", "y"], n)),
-    })
+    return pd.DataFrame(
+        {
+            "value": value,
+            "other": value * 2 + rng.normal(0, 0.3, n),
+            "noise": rng.normal(0, 1, n),
+            "group": group,
+            "kind": np.where(group == "c", "x", rng.choice(["x", "y"], n)),
+        }
+    )
 
 
 def run(code: str, folder, data=None, urls=None) -> dict:
@@ -44,7 +54,9 @@ def run(code: str, folder, data=None, urls=None) -> dict:
     namespace = {"_shown": shown}
     old_show, old_read, cwd = go.Figure.show, pd.read_csv, os.getcwd()
     go.Figure.show = lambda self, *a, **k: shown.append(self)
-    pd.read_csv = lambda path, *a, **k: (urls[path].copy() if urls and path in urls else real_read(path, *a, **k))
+    pd.read_csv = lambda path, *a, **k: (
+        urls[path].copy() if urls and path in urls else real_read(path, *a, **k)
+    )
     os.chdir(folder)
     try:
         exec(compile(code, "generated", "exec"), namespace)
@@ -57,7 +69,14 @@ def run(code: str, folder, data=None, urls=None) -> dict:
 def traces(fig) -> list:
     """What a figure draws: each trace's type, name and number of points."""
     data = fig["data"] if isinstance(fig, dict) else json.loads(fig.to_json())["data"]
-    return [(t.get("type"), t.get("name"), len(t.get("x") or t.get("y") or t.get("z") or [])) for t in data]
+    return [
+        (
+            t.get("type"),
+            t.get("name"),
+            len(t.get("x") or t.get("y") or t.get("z") or []),
+        )
+        for t in data
+    ]
 
 
 def page_charts(app) -> list:
@@ -73,9 +92,14 @@ def test_call_writes_only_the_options_that_differ_from_the_defaults():
     data = frame()
     result = eda.stats.compare(data, "value", "group", test="rank")
     code = call("stats.compare", "df", result.params)
-    assert code.startswith("eda.stats.compare(\n    df,\n    value='value',\n    group='group',\n    test='rank',")
+    assert code.startswith(
+        "eda.stats.compare(\n    df,\n    value='value',\n    group='group',\n    test='rank',"
+    )
     assert "confidence" not in code  # Left at its default.
-    assert call("stats.summary", "df", {"outliers": "zscore"}) == "eda.stats.summary(df, outliers='zscore')"
+    assert (
+        call("stats.summary", "df", {"outliers": "zscore"})
+        == "eda.stats.summary(df, outliers='zscore')"
+    )
     assert literal(Source("values")) == "values"
     assert literal(np.float64(1.5)) == "1.5" and literal(("a",)) == "('a',)"
 
@@ -83,16 +107,22 @@ def test_call_writes_only_the_options_that_differ_from_the_defaults():
 def test_a_table_script_ends_on_the_table_and_a_figure_script_shows_it(tmp_path):
     data = frame()
     result = eda.stats.compare(data, "value", "group")
-    table = run(result_code(result, "table", "groups").script(), tmp_path, data)["table"]
+    table = run(result_code(result, "table", "groups").script(), tmp_path, data)[
+        "table"
+    ]
     pd.testing.assert_frame_equal(table, result.table("groups"))
-    shown = run(result_code(result, "figure", "groups").script(), tmp_path, data)["_shown"]
+    shown = run(result_code(result, "figure", "groups").script(), tmp_path, data)[
+        "_shown"
+    ]
     assert len(shown) == 1 and traces(shown[0]) == traces(result.figure("groups"))
 
 
 def test_viz_code_becomes_an_expression():
     result = eda.viz.scatter(frame(), x="value", y="other", color="group")
     api = viz_code(result.values["code"])
-    assert api.expr.startswith("eda.viz.scatter(df, x='value'") and api.expr.endswith(".figure()")
+    assert api.expr.startswith("eda.viz.scatter(df, x='value'") and api.expr.endswith(
+        ".figure()"
+    )
     assert api.setup == [LOAD_PROCESSED]
     assert viz_code("import plotly.express as px\nfig.show()\n") is None
 
@@ -114,8 +144,10 @@ def stats_app(data) -> AppTest:
     return app
 
 
-@pytest.mark.parametrize("section", ["Summary", "Compare groups", "Correlations", "Outliers", "PCA",
-                                     "Distributions"])
+@pytest.mark.parametrize(
+    "section",
+    ["Summary", "Compare groups", "Correlations", "Outliers", "PCA", "Distributions"],
+)
 def test_statistics_code_runs_and_redraws_the_page(section, tmp_path):
     data = frame()
     app = stats_app(data)
@@ -129,7 +161,9 @@ def test_statistics_code_runs_and_redraws_the_page(section, tmp_path):
     for code in codes:
         namespace = run(code, tmp_path, data)
         if "table = " in code:
-            assert isinstance(namespace["table"], pd.DataFrame) and len(namespace["table"])
+            assert isinstance(namespace["table"], pd.DataFrame) and len(
+                namespace["table"]
+            )
         else:
             assert len(namespace["_shown"]) == 1
             assert traces(namespace["_shown"][0]) in charts, code
@@ -157,11 +191,20 @@ def daily() -> pd.DataFrame:
     days = 500
     t = np.arange(days)
     rng = np.random.default_rng(5)
-    return pd.DataFrame({
-        "date": pd.date_range("2022-01-01", periods=days, freq="D").strftime("%d/%m/%Y"),
-        "load": 100 + 0.05 * t + 10 * np.sin(2 * np.pi * t / 365) + rng.normal(0, 2, days),
-        "temp": 15 + 8 * np.sin(2 * np.pi * (t - 30) / 365) + rng.normal(0, 1, days),
-    })
+    return pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=days, freq="D").strftime(
+                "%d/%m/%Y"
+            ),
+            "load": 100
+            + 0.05 * t
+            + 10 * np.sin(2 * np.pi * t / 365)
+            + rng.normal(0, 2, days),
+            "temp": 15
+            + 8 * np.sin(2 * np.pi * (t - 30) / 365)
+            + rng.normal(0, 1, days),
+        }
+    )
 
 
 def time_series_page():
@@ -180,20 +223,38 @@ def ts_app(monkeypatch) -> AppTest:
             pass
 
     monkeypatch.setattr(requests, "get", lambda *args, **kwargs: Response())
-    monkeypatch.setattr(sys, "platform", "emscripten")  # Radio menu, drivable in AppTest.
+    monkeypatch.setattr(
+        sys, "platform", "emscripten"
+    )  # Radio menu, drivable in AppTest.
     app = AppTest.from_function(time_series_page, default_timeout=180)
     app.run()
-    next(r for r in app.radio if r.label == "Select data source").set_value("GitHub Link")
+    next(r for r in app.radio if r.label == "Select data source").set_value(
+        "GitHub Link"
+    )
     app.run()
     app.text_input[0].set_value(URL)
     app.run()
     return app
 
 
-@pytest.mark.parametrize("section", ["Time Series Visualization", "Decomposition & ACF/PACF", "Anomaly Detection",
-                                     "Temporal Profiles", "Calendar Heatmap", "Heatmap Profiles", "Trend Analysis"])
-@pytest.mark.parametrize("several", [False, True], ids=["one variable", "two variables"])
-def test_time_series_code_reads_the_link_and_redraws_the_page(monkeypatch, tmp_path, section, several):
+@pytest.mark.parametrize(
+    "section",
+    [
+        "Time Series Visualization",
+        "Decomposition & ACF/PACF",
+        "Anomaly Detection",
+        "Temporal Profiles",
+        "Calendar Heatmap",
+        "Heatmap Profiles",
+        "Trend Analysis",
+    ],
+)
+@pytest.mark.parametrize(
+    "several", [False, True], ids=["one variable", "two variables"]
+)
+def test_time_series_code_reads_the_link_and_redraws_the_page(
+    monkeypatch, tmp_path, section, several
+):
     app = ts_app(monkeypatch)
     app.sidebar.radio[0].set_value(section)
     app.run()
@@ -202,14 +263,20 @@ def test_time_series_code_reads_the_link_and_redraws_the_page(monkeypatch, tmp_p
         app.run()
         app.sidebar.multiselect[0].set_value(["load", "temp"])
         app.run()
-    next(s for s in app.sidebar.selectbox if s.label == "Select summarization frequency").set_value("Weekly")
+    next(
+        s for s in app.sidebar.selectbox if s.label == "Select summarization frequency"
+    ).set_value("Weekly")
     app.run()
     assert not app.exception, app.exception[0].message
     codes = page_codes(app)
     assert codes
     charts = page_charts(app)
     for code in codes:
-        assert f"pd.read_csv({URL!r})" in code and "dayfirst=True" in code and "freq='weekly'" in code
+        assert (
+            f"pd.read_csv({URL!r})" in code
+            and "dayfirst=True" in code
+            and "freq='weekly'" in code
+        )
         namespace = run(code, tmp_path, urls={URL: daily()})
         if "table = " in code:
             assert len(namespace["table"])
@@ -227,10 +294,18 @@ def test_report_script_recomputes_coded_items_and_keeps_the_others(tmp_path):
     data = frame()
     report = Report("Groups <review>", columns=2)
     scatter = eda.viz.scatter(data, x="value", y="other", color="group")
-    report.add(scatter.figure(), "Value vs other", note="Strongly related.",
-               code=viz_code(scatter.values["code"]).to_dict())
+    report.add(
+        scatter.figure(),
+        "Value vs other",
+        note="Strongly related.",
+        code=viz_code(scatter.values["code"]).to_dict(),
+    )
     compare = eda.stats.compare(data, "value", "group")
-    report.add_table(compare.table("groups"), "Value by group", code=result_code(compare, "table", "groups").to_dict())
+    report.add_table(
+        compare.table("groups"),
+        "Value by group",
+        code=result_code(compare, "table", "groups").to_dict(),
+    )
     report.add_text("Conclusions", "Group c is higher.")
     report.add(px.bar(x=["a", "b"], y=[1, 2], title="Drawn elsewhere"))
     report.add_table(pd.DataFrame({"x": [1, 2]}), "Typed table")
@@ -243,8 +318,16 @@ def test_report_script_recomputes_coded_items_and_keeps_the_others(tmp_path):
     assert script.count(LOAD_PROCESSED) == 1
     run(script, tmp_path, data)
     html = (tmp_path / "groups.html").read_text(encoding="utf-8")
-    for title in ("Value vs other", "Value by group", "Conclusions", "Drawn elsewhere", "Typed table",
-                  "A matplotlib chart", "Strongly related.", "Groups &lt;review&gt;"):
+    for title in (
+        "Value vs other",
+        "Value by group",
+        "Conclusions",
+        "Drawn elsewhere",
+        "Typed table",
+        "A matplotlib chart",
+        "Strongly related.",
+        "Groups &lt;review&gt;",
+    ):
         assert title in html
 
 
@@ -259,7 +342,9 @@ def test_report_from_an_older_session_has_no_code_and_still_rebuilds(tmp_path):
     assert "Old chart" in (tmp_path / "old.html").read_text(encoding="utf-8")
 
 
-def test_add_to_report_keeps_the_code_and_the_report_page_offers_the_script(monkeypatch):
+def test_add_to_report_keeps_the_code_and_the_report_page_offers_the_script(
+    monkeypatch,
+):
     data = frame()
     app = stats_app(data)
     app.run()
@@ -277,7 +362,9 @@ def test_add_to_report_keeps_the_code_and_the_report_page_offers_the_script(monk
 
         report_page()
 
-    monkeypatch.setattr(sys, "platform", "emscripten")  # The download is a data: link there.
+    monkeypatch.setattr(
+        sys, "platform", "emscripten"
+    )  # The download is a data: link there.
     report = AppTest.from_function(page, default_timeout=60)
     report.session_state["report"] = app.session_state["report"]
     report.run()
