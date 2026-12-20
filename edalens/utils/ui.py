@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import streamlit as st
 
+from edalens.utils.apicode import ApiCode, viz_code
 from edalens.utils.export import CONTEXTS, DEFAULT_CONTEXT, ExportError, figure_pdf
 from edalens.utils.report import Report
 
@@ -185,8 +186,8 @@ def report() -> Report:
     return st.session_state[REPORT_KEY]
 
 
-def _add_to_report(fig) -> None:
-    item = report().add(fig)
+def _add_to_report(fig, api: Optional[ApiCode] = None) -> None:
+    item = report().add(fig, code=api.to_dict() if api else None)
     count = len(report().items)
     st.toast(f"Added “{item.title}” to the report ({count} chart{'s' if count != 1 else ''}).", icon="➕")
 
@@ -199,14 +200,14 @@ def _toolbar():
         return st.container()
 
 
-def _chart_actions(fig, key: str) -> None:
+def _chart_actions(fig, key: str, api: Optional[ApiCode] = None) -> None:
     """"Add to report" and, on a server, "Prepare PDF" then its download.
 
     The PDF is rendered only on request (kaleido takes a few seconds). It is not
     offered in the browser (stlite), where kaleido cannot run and downloads do not work.
     """
     with _toolbar():
-        st.button("➕ Add to report", key=f"{key}_report", type="tertiary", on_click=_add_to_report, args=(fig,))
+        st.button("➕ Add to report", key=f"{key}_report", type="tertiary", on_click=_add_to_report, args=(fig, api))
         if in_browser() or not st.button("📄 Prepare PDF", key=f"{key}_pdf", type="tertiary"):
             return
         try:
@@ -242,12 +243,19 @@ def _supported(kwargs: dict) -> dict:
     return {k: v for k, v in kwargs.items() if k in params and k != "kwargs"}
 
 
-def plotly_chart(fig, code=None, **kwargs) -> None:
+def plotly_chart(fig, code=None, api: Optional[ApiCode] = None, **kwargs) -> None:
     """``st.plotly_chart`` with the chosen camera format, "Add to report" and a PDF download.
 
     ``code``: Python that recreates the chart, shown in a "Python code" expander; a dict
-    ({"EDALens": ..., "Plotly": ...}) shows each in its own tab.
+    ({"EDALens": ..., "Plotly": ...}) shows each in its own tab. ``api``: the ``edalens``
+    call behind the chart (shown when ``code`` is None); "Add to report" keeps it, so the
+    report can be downloaded as Python. For ``eda.viz`` code it is read from ``code``.
     """
+    if api is None and code:
+        edalens_code = code.get("EDALens") if isinstance(code, dict) else code
+        api = viz_code(edalens_code) if edalens_code else None
+    if code is None and api is not None:
+        code = api.script()
     image_format = st.session_state.get(IMAGE_FORMAT_KEY, "png")
     config = {
         "toImageButtonOptions": {
@@ -258,7 +266,7 @@ def plotly_chart(fig, code=None, **kwargs) -> None:
     }
     key = _chart_key()
     st.plotly_chart(fig, config=config, key=key, **_supported(kwargs))
-    _chart_actions(fig, key)
+    _chart_actions(fig, key, api)
     if isinstance(code, dict):
         code = {label: text for label, text in code.items() if text}
         if len(code) == 1:
@@ -277,6 +285,17 @@ def plotly_chart(fig, code=None, **kwargs) -> None:
                        if "plotly.express" in code else CODE_CAPTIONS["EDALens"])
             st.code(code, language="python")
             _code_download(code, _file_name(fig, key, ".py"), f"{key}_py")
+
+
+def code_expander(api: Optional[ApiCode], file_name: str, key: str) -> None:
+    """A "Python code" expander for a table: its ``edalens`` call and a .py download."""
+    if api is None:
+        return
+    with st.expander("🐍 Python code"):
+        st.caption(CODE_CAPTIONS["EDALens"].replace("chart", "table"))
+        code = api.script()
+        st.code(code, language="python")
+        _code_download(code, re.sub(r"[^\w-]+", "_", file_name).strip("_")[:60] + ".py", f"{key}_py")
 
 
 def _code_download(code: str, file_name: str, key: str) -> None:

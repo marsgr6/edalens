@@ -141,6 +141,23 @@ def _browser_download(page: str, file_name: str) -> None:
     st.caption("If the download is blocked (some notebook frames block it), use the preview below.")
 
 
+def _python_download(code: str, file_name: str) -> None:
+    """The report's script: shown, and offered as a .py download."""
+    if in_browser():
+        data = base64.b64encode(code.encode()).decode()
+        st.markdown(f'<a download="{file_name}" href="data:text/x-python;base64,{data}">⬇️ Download '
+                    f'{file_name}</a>', unsafe_allow_html=True)
+    else:
+        st.download_button(f"⬇️ Download {file_name}", code, file_name=file_name, mime="text/x-python",
+                           on_click="ignore", type="primary")
+    missing = code.count("pio.from_json(") + code.count("pd.read_json(") + code.count("report.add_image(")
+    if missing:
+        st.caption(f"ℹ️ {missing} item{'s were' if missing != 1 else ' was'} added without its edalens code "
+                   "(an older session, or a chart drawn another way), so the script includes it as it is.")
+    with st.expander("Show the script"):
+        st.code(code, language="python")
+
+
 def report_page() -> None:
     current = report()
     st.subheader("🧾 Report")
@@ -178,11 +195,13 @@ def report_page() -> None:
     publish_link = actions[2].button("🔗 Publish link", width="stretch", disabled=browser,
                                 help="Needs the app's server; not available in browser mode." if browser else
                                 f"A page on this app's server, saved in {publish_dir()} (newest {MAX_PUBLISHED} kept).")
+    as_python = actions[3].button("🐍 Python script", width="stretch",
+                                  help="A .py script that rebuilds this report with edalens: each chart and "
+                                       "table recomputed from the data, then saved as HTML.")
     report_dir = os.environ.get(REPORT_DIR_ENV)
-    send = actions[3].button("💾 Send to Python", width="stretch", disabled=not report_dir,
-                             help="Saves the report for app.report() in the notebook or script that "
-                             "started the app." if report_dir else
-                             "Only when the app was started from Python (edalens.walk or edalens.show).")
+    send = report_dir and st.button(
+        "💾 Send to Python (app.report())", type="tertiary",
+        help="Saves the report for app.report() in the notebook or script that started the app.")
     if not browser:
         context = st.session_state.get(PDF_CONTEXT_KEY, DEFAULT_CONTEXT)
         st.caption(f"PDF size: **{context}** (change it in the sidebar under 📷 Chart export).")
@@ -210,6 +229,8 @@ def report_page() -> None:
         st.success(f"Published: [open the report](?{PUBLISHED_PARAM}={report_id}) · {kept}. "
                    "Download the HTML to host it elsewhere.")
         st.code(f"?{PUBLISHED_PARAM}={report_id}", language=None)
+    if as_python:
+        _python_download(current.to_python(file_stem), f"{file_stem}.py")
     if send:
         path = Report.from_json(current.to_json()).save(
             Path(report_dir) / f"{datetime.now():%Y%m%d-%H%M%S}-{file_stem}.json"

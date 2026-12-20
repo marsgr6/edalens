@@ -228,7 +228,8 @@ docstring lists its options: `help(eda.viz.histogram)`.
 
 **From the app to code.** Under every chart in the app, **🐍 Python code** shows
 the `eda.viz` call that recreates it, plus plain Plotly code where there is
-some. Every `Result` from `eda.viz` carries the same call:
+some; the Statistics and Time Series pages show their `eda.stats` and `eda.ts`
+calls the same way. Every `Result` from `eda.viz` carries the same call:
 
 ```python
 r = eda.viz.scatter(df, x="bill_length_mm", y="bill_depth_mm", color="species")
@@ -397,7 +398,20 @@ report.save_pdf("penguins_report.pdf", context="talk")    # needs edalens[pdf]
 ```
 
 **From the app:** under each chart, **➕ Add to report**. Then, on the Report
-page, **💾 Send to Python** hands the report to your notebook (server mode only):
+page, **🐍 Python script** downloads a `.py` file that rebuilds the whole report
+from the data, one edalens call per chart or table:
+
+```python
+report = eda.Report("EDALens report", columns=1)
+
+# 1. Body mass by species
+table = eda.stats.compare(df, value="body_mass_g", group="species").table("groups")
+report.add_table(table, "Body mass by species")
+
+report.save_html("EDALens_report.html")
+```
+
+Or **💾 Send to Python** hands the report itself to your notebook (server mode only):
 
 ```python
 app = eda.walk(df, module="viz")

@@ -70,6 +70,7 @@ class ReportItem:
     svg: Optional[str] = None
     png: Optional[str] = None  # Base64.
     table: Optional[str] = None  # DataFrame JSON (orient="split").
+    code: Optional[dict] = None  # The edalens call that made it (edalens.utils.apicode.ApiCode.to_dict()).
     uid: str = field(default_factory=lambda: uuid.uuid4().hex[:12])  # Stable across reorders.
 
     def plotly_figure(self) -> go.Figure:
@@ -100,8 +101,9 @@ class Report:
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="minutes"))
 
     # -- Building ---------------------------------------------------------------
-    def add(self, fig, title: Optional[str] = None, note: str = "") -> ReportItem:
-        """Append a Plotly or matplotlib figure; returns the new item."""
+    def add(self, fig, title: Optional[str] = None, note: str = "", code: Optional[dict] = None) -> ReportItem:
+        """Append a Plotly or matplotlib figure; returns the new item. ``code``: the
+        edalens call that made it (the app sets it), for ``to_python``."""
         title = title or figure_title(fig, f"Chart {len(self.items) + 1}")
         if hasattr(fig, "savefig"):
             svg, png = io.StringIO(), io.BytesIO()
@@ -112,6 +114,15 @@ class Report:
             )
         else:
             item = ReportItem(PLOTLY, title, note, figure=go.Figure(fig).to_json())
+        item.code = code
+        self.items.append(item)
+        return item
+
+    def add_image(self, png: Union[bytes, str], title: str = "Image", note: str = "") -> ReportItem:
+        """Append a PNG image (bytes, or base64 text)."""
+        if isinstance(png, bytes):
+            png = base64.b64encode(png).decode()
+        item = ReportItem(IMAGE, title, note, png=png)
         self.items.append(item)
         return item
 
@@ -121,9 +132,10 @@ class Report:
         self.items.append(item)
         return item
 
-    def add_table(self, frame, title: str = "Table", note: str = "") -> ReportItem:
-        """Append a pandas DataFrame as a table."""
-        item = ReportItem(TABLE, title, note, table=frame.to_json(orient="split", date_format="iso"))
+    def add_table(self, frame, title: str = "Table", note: str = "", code: Optional[dict] = None) -> ReportItem:
+        """Append a pandas DataFrame as a table. ``code``: as in ``add``."""
+        item = ReportItem(TABLE, title, note, table=frame.to_json(orient="split", date_format="iso"),
+                          code=code)
         self.items.append(item)
         return item
 
@@ -162,6 +174,52 @@ class Report:
     @classmethod
     def load(cls, path: Union[str, Path]) -> "Report":
         return cls.from_json(Path(path).read_text(encoding="utf-8"))
+
+    # -- Python ---------------------------------------------------------------------
+    def to_python(self, file_stem: str = "edalens_report") -> str:
+        """A script that rebuilds this report with edalens and saves it as HTML.
+
+        Items the app made keep their edalens call, so the script recomputes them from the
+        data; the others (and reports from older sessions) are written in as they are.
+        """
+        from edalens.utils.apicode import IMPORTS, ApiCode, literal
+
+        lines = [f'"""{self.title}: rebuilt with EDALens.', "",
+                 "Run it next to the data files it reads (for the app's data: Load data page →",
+                 '"Download Processed Data as CSV"). Needs pip install edalens."""', "",
+                 IMPORTS.rstrip("\n")]
+        need_pio = any(i.kind == PLOTLY and not i.code for i in self.items)
+        need_io = any(i.kind == TABLE and not i.code for i in self.items)
+        if need_pio:
+            lines.append("import plotly.io as pio")
+        if need_io:
+            lines.append("import io")
+        lines += ["", f"report = eda.Report({literal(self.title)}, columns={self.columns})"]
+        done = set()  # Setup lines already written (the data is loaded once).
+        for number, item in enumerate(self.items, 1):
+            lines += ["", f"# {number}. {item.title}"]
+            api = ApiCode.from_dict(item.code)
+            args = f"{literal(item.title)}" + (f", note={literal(item.note)}" if item.note.strip() else "")
+            if item.kind == TEXT:
+                lines.append(f"report.add_text({literal(item.title)}, {literal(item.note)})")
+                continue
+            if api is not None:
+                new = [line for line in api.setup if line not in done]
+                lines += new
+                done.update(new)
+                if api.comment:
+                    lines.append(api.comment)
+            if item.kind == TABLE:
+                value = api.expr if api else f"pd.read_json(io.StringIO({literal(item.table)}), orient='split')"
+                lines += [f"table = {value}", f"report.add_table(table, {args})"]
+            elif item.kind == PLOTLY:
+                value = api.expr if api else f"pio.from_json({literal(item.figure)})"
+                lines += [f"fig = {value}", f"report.add(fig, {args})"]
+            else:
+                lines.append(f"report.add_image({literal(item.png)}, {args})")
+        lines += ["", f'report.save_html("{file_stem}.html")',
+                  f'# report.save_pdf("{file_stem}.pdf")  # Needs kaleido.', ""]
+        return "\n".join(lines)
 
     # -- HTML ---------------------------------------------------------------------
     def to_html(self, embed_plotly: bool = True) -> str:

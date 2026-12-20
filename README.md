@@ -60,9 +60,9 @@ edalens.show(df, module="timeseries")  # only one part of the app (see Modules b
 | **Home** | Upload a CSV or load one from GitHub · keep/drop columns · set numeric vs categorical types · rename columns · order category labels (A → Z, by frequency, calendar or by hand; plots start from it) · parse dates · filter rows · bin numbers · recode/merge labels · random subsample · melt (wide → long) · extract date features (Year, Month, Day, DayOfWeek, Hour) · optional undo history · download the processed CSV |
 | **Missing Data Imputation** | Per-column missing counts/percentages · drop rows with any NaN or mostly-empty columns · impute chosen columns: KNN (choose k), mean, median, zero or interpolation for numbers; most frequent value or a "Missing" label for text |
 | **Statistics** | Summary table (type, missing, unique, mean/median/SD, skew, outliers) and duplicate rows · group comparisons (t-test/ANOVA or Mann-Whitney/Kruskal-Wallis with effect sizes; chi-square with Cramér's V) · Pearson/Spearman/Kendall correlations with p-values and top pairs · outlier view (IQR or z-score) with an option to exclude the rows · post-hoc pairwise comparisons (Tukey, Games-Howell, Mann-Whitney/Holm) with CI forest plots and assumption checks (Shapiro-Wilk, Levene, QQ plots) · chi-square residual heatmap and Fisher's exact test · PCA (scree plot, biplot, loadings; PCs as new columns) · distribution fitting (continuous and discrete; KS, MSE, AIC, chi-square; PDF/PMF, CDF and QQ plots) with a probability calculator |
-| **Visualization** | 13 plot types: bars (counts with Y = None, or a numeric Y summed/averaged per category or per week/month/year of a date X, as values or percentages), boxes (box/violin), lineplot (mean/median/sum per X step or raw values, date X on a time axis, CI band), histogram, density 1 (1-D KDE), scatter in layers (points, 2-D histogram or contours, polynomial order 1–3 + CI and/or LOWESS fits, marginal rug/histogram/density/box/violin; or 3-D), catplot (strip/swarm), missingno-style plots, pairplot, heatmap · correlation (correlations, observations × variables or Euclidean distances, or a numeric Y per category; rows and columns sorted into clusters with dendrograms, any colour scale), ridges, candlestick (OHLC per step, optional hidden weekend gaps), waterfall. Every chart downloads as PDF; the main ones show **Python code** that recreates them. Large data is sampled for point-heavy plots. Shared X / Y / Color / Facet-col / Facet-row / Size mapping, custom category order, high-cardinality warnings |
+| **Visualization** | 13 plot types: bars (counts with Y = None, or a numeric Y summed/averaged per category or per week/month/year of a date X, as values or percentages), boxes (box/violin), lineplot (mean/median/sum per X step or raw values, date X on a time axis, CI band), histogram, density 1 (1-D KDE), scatter in layers (points, 2-D histogram or contours, polynomial order 1–3 + CI and/or LOWESS fits, marginal rug/histogram/density/box/violin; or 3-D), catplot (strip/swarm), missingno-style plots, pairplot, heatmap · correlation (correlations, observations × variables or Euclidean distances, or a numeric Y per category; rows and columns sorted into clusters with dendrograms, any colour scale), ridges, candlestick (OHLC per step, optional hidden weekend gaps), waterfall. Every chart downloads as PDF; the main ones show **Python code** that recreates them (also on the Statistics and Time Series pages). Large data is sampled for point-heavy plots. Shared X / Y / Color / Facet-col / Facet-row / Size mapping, custom category order, high-cardinality warnings |
 | **Time Series** | Uses the Load data dataset (date column and day/month order detected) or its own upload · resampling (hourly → yearly, mean/sum) and rolling smoothing · multi-variable mode · decomposition (statsmodels or Prophet) + ACF/PACF · Isolation-Forest anomaly detection · temporal profiles · calendar heatmaps · profile heatmaps · forecasting (Prophet, ETS, SARIMA) with residual anomalies · Prophet changepoint analysis · linear, quadratic and LOWESS trends |
-| **Report** | Charts and tables saved with ➕ Add to report, plus text blocks: rename, annotate and reorder them, then export a static HTML dashboard (with contents) or a PDF, publish it as a link served by the app, or send it to Python (`app.report()`) |
+| **Report** | Charts and tables saved with ➕ Add to report, plus text blocks: rename, annotate and reorder them, then export a static HTML dashboard (with contents) or a PDF, publish it as a link served by the app, download it as a **Python script** that rebuilds it, or send it to Python (`app.report()`) |
 | **💾 Session** (sidebar) | Save the data, all steps, plot settings, category orders and report to one file; open it later to continue |
 | **About** | Built-in user manual with screenshots and example datasets |
 
@@ -276,6 +276,11 @@ dashboard. Then:
 - **🔗 Publish link**: serves the HTML page from the app itself at `?report=<id>`.
   The link works while the app's server runs; download the HTML to keep it.
   (Behind Colab's port proxy, a new tab may not be allowed in.)
+- **🐍 Python script**: downloads a `.py` file that rebuilds the report with
+  edalens: each chart and table is recomputed from the data with the call that
+  made it, text blocks and notes are kept, and the script saves the HTML page.
+  Run it next to the data it reads (the Load data page's **Download Processed
+  Data as CSV**, or the link the Time Series page loaded).
 - **💾 Send to Python** (apps started with `edalens.walk(df)` or `edalens.show()`):
   hands the report to the notebook or script:
 
@@ -323,7 +328,9 @@ options named as in the app. `orders={"day": ["Thu", "Fri"]}` sets the order of
 a column's levels, and leaves out any level it does not name. Plots with one
 point per row draw a random sample of 50,000 rows unless you pass `max_rows=None`.
 Under each chart, the app's **🐍 Python code** shows the `eda.viz` call that
-recreates it, and plotly-express code where it has some.
+recreates it, and plotly-express code where it has some. The Statistics and Time
+Series pages do the same with `eda.stats` and `eda.ts` (Time Series code loads
+the data and calls `eda.ts.prepare` first), and each block downloads as a `.py`.
 
 **Notebook controls**: `eda.interact("viz.scatter", df)` builds sliders and
 dropdowns from a tool's options, and the chart follows them. It needs
