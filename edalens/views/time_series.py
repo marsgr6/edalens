@@ -8,7 +8,8 @@ from edalens import ts
 from edalens.result import EDALensError
 from edalens.utils.data_processing import date_columns, guess_dayfirst
 from edalens.utils.prophet_lite import prophet_class
-from edalens.utils.ui import plotly_chart, show_notes, sidebar_menu, start_charts
+from edalens.utils.apicode import LOAD_PROCESSED, call, result_code
+from edalens.utils.ui import code_expander, plotly_chart, show_notes, sidebar_menu, start_charts
 
 # Real Prophet where installed; in browser mode (Stan cannot run in WebAssembly) a numpy
 # model with Prophet's trend, changepoints and seasonality. The tools pick it when they run.
@@ -162,19 +163,38 @@ def _use_loaded_data():
     st.session_state[ORIGIN_KEY] = ("loaded", version)
     if series is not None:
         st.session_state["df"] = series
+        _remember_source(LOAD_PROCESSED, column, guess_dayfirst(loaded[column]))
         st.toast(f"Using the Load data dataset, with {column} as dates.", icon="📅")
 
 
 ANOMALY_MODES = ("Each variable on its own", "Jointly (all variables together)")
+CODE_SOURCE = "ts_code_source"  # How the Python code loads this page's data: read line, date column, day first.
 
 
-def _show(result, each=None, together=None):
+def _remember_source(read: str, date: str, dayfirst: bool) -> None:
+    st.session_state[CODE_SOURCE] = {"read": read, "date": date, "dayfirst": bool(dayfirst)}
+
+
+def _code_setup(variables, freq, agg, smooth) -> list:
+    """The lines that load the data and prepare the series, as the page did."""
+    source = st.session_state.get(CODE_SOURCE) or {"read": LOAD_PROCESSED, "date": None, "dayfirst": None}
+    params = {"date": source["date"], "variables": list(variables), "freq": freq.lower() if freq else None,
+              "agg": agg, "smooth": smooth, "dayfirst": source["dayfirst"]}
+    return [source["read"], f"series = {call('ts.prepare', 'df', params)}"]
+
+
+def _api(result, name=None, setup=None, pick="figure"):
+    return result_code(result, pick, name, first="series", setup=setup) if setup else None
+
+
+def _show(result, each=None, together=None, setup=None):
     """Draw a tool's figures: one chart, or a tab per variable. ``each(variable)`` adds what
-    goes under a variable's own chart; ``together()`` what goes under a chart of them all."""
+    goes under a variable's own chart; ``together()`` what goes under a chart of them all.
+    ``setup``: the code that prepares the series, for each chart's Python code."""
     figures = result.figures
     if len(figures) == 1:
         name, fig = next(iter(figures.items()))
-        plotly_chart(fig)
+        plotly_chart(fig, api=_api(result, name, setup))
         if name == "chart" and len(result.params["variables"]) > 1:
             if together:
                 together()
@@ -183,7 +203,7 @@ def _show(result, each=None, together=None):
         return
     for name, tab in zip(figures, st.tabs(list(figures))):
         with tab:
-            plotly_chart(figures[name])
+            plotly_chart(figures[name], api=_api(result, name, setup))
             if each:
                 each(name)
 
@@ -235,6 +255,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         _keep("ts_source_type", source_type)
         origin = st.session_state.get(ORIGIN_KEY)
         name = ""
+        read = LOAD_PROCESSED
 
         if source_type == LOADED_SOURCE:
             df = loaded
@@ -249,6 +270,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                         "Upload another file to replace it.")
             if uploaded_file:
                 name = uploaded_file.name
+                read = f"df = pd.read_csv({name!r})  # The file uploaded on the Time Series page."
                 try:
                     df = pd.read_csv(uploaded_file, na_values=na_values)
                     st.success("✅ File successfully uploaded!")
@@ -268,6 +290,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                     if not github_url.lower().split("?")[0].endswith('.csv'):
                         st.error("❌ The provided link does not point to a CSV file.")
                         st.stop()
+                    read = f"df = pd.read_csv({github_url!r})"
                     response = requests.get(github_url, timeout=10)
                     response.raise_for_status()
                     csv_content = response.content.decode('utf-8')
@@ -306,6 +329,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                 st.stop()
             st.session_state['df'] = series
             st.session_state[ORIGIN_KEY] = _origin(source_type, name)
+            _remember_source(read, date_col, dayfirst)
             st.success(f"✅ Data loaded successfully! {len(series)} rows processed.")
             st.write("**Preview of Loaded Data (First 5 Rows):**")
             st.write(series.head())
@@ -369,6 +393,8 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
     except EDALensError as exc:
         st.error(str(exc))
         return
+    setup = _code_setup(selected_vars, None if time_granularity == "None" else time_granularity,
+                        aggregation_method.lower() if time_granularity != "None" else "mean", window)
 
     # ====================== ANALYSIS SECTIONS ======================
 
@@ -381,7 +407,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                                       "also has its own legend entry, to show or hide it alone.")
 
         layout, same_y, bands = _layout_choice(selected_vars, extra=bands_box)
-        _show(ts.plot(series, layout=LAYOUT_IDS[layout], same_y=same_y, bands=bands))
+        _show(ts.plot(series, layout=LAYOUT_IDS[layout], same_y=same_y, bands=bands), setup=setup)
 
     elif analysis_section == "Decomposition & ACF/PACF":
         st.subheader("📉 Seasonal Decomposition")
@@ -399,9 +425,9 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             result = ts.decompose(series, method=decomposition_method.lower(), period=window_dec, variable=col)
             show_notes(result.notes)
             if "decomposition" in result.figures:
-                plotly_chart(result.figure("decomposition"))
+                plotly_chart(result.figure("decomposition"), api=_api(result, "decomposition", setup))
             st.subheader("🔁 ACF and PACF")
-            plotly_chart(result.figure("acf_pacf"))
+            plotly_chart(result.figure("acf_pacf"), api=_api(result, "acf_pacf", setup))
 
         if len(selected_vars) == 1:
             decompose(selected_col)
@@ -432,7 +458,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         result = ts.anomalies(series, contamination=contamination, joint=joint, local=relative,
                               window=int(level_window), layout=LAYOUT_IDS[layout], same_y=same_y)
         show_notes(result.notes)
-        _show(result)
+        _show(result, setup=setup)
         if joint:
             st.caption(f"{result.values['joint_count']} dates are unusual across {', '.join(selected_vars)} together.")
         else:
@@ -469,7 +495,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                              agg=profile_agg_method.lower(), layout=LAYOUT_IDS[layout], same_y=same_y,
                              spread=spreads.get(spread), spread_style=styles[style])
         show_notes(result.notes)
-        _show(result)
+        _show(result, setup=setup)
 
     elif analysis_section == "Calendar Heatmap":
         st.subheader("📆 Calendar Heatmap")
@@ -492,7 +518,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         except EDALensError as exc:
             st.error(f"❌ {exc}")
             st.stop()
-        plotly_chart(result.figure())
+        plotly_chart(result.figure(), api=_api(result, None, setup))
 
     elif analysis_section == "Heatmap Profiles":
         st.subheader("📅 Time Profiles Heatmap")
@@ -509,7 +535,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         st.subheader(heading)
         # Several variables: a row each (series holds only the selected ones).
         result = ts.heatmap_profiles(series, profile=profile, agg=heatmap_agg_method.lower())
-        plotly_chart(result.figure())
+        plotly_chart(result.figure(), api=_api(result, None, setup))
 
     elif analysis_section == "Forecasting":
         st.subheader("📈 Forecasting")
@@ -536,7 +562,8 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         show_notes(result.notes)
         details = result.values["details"]
         _show(result, each=lambda col: st.caption(details[col]),
-              together=lambda: st.caption("  \n".join(f"**{col}**: {note}" for col, note in details.items())))
+              together=lambda: st.caption("  \n".join(f"**{col}**: {note}" for col, note in details.items())),
+              setup=setup)
 
     elif analysis_section == "Changepoint Analysis":
         st.subheader("🔍 Changepoint Analysis (Prophet)")
@@ -579,7 +606,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             if none:
                 st.info(f"No significant changepoints detected for {', '.join(none)}.")
 
-        _show(result, each, together)
+        _show(result, each, together, setup=setup)
 
     elif analysis_section == "Trend Analysis":
         st.subheader("📈 Trend Analysis")
@@ -608,10 +635,11 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         show_notes(result.notes)
         if not result.figures:
             return
-        _show(result)
+        _show(result, setup=setup)
         table = result.table("summary")
         st.dataframe(table, hide_index=True,
                      column_config={c: st.column_config.NumberColumn(format="%.4g") for c in table.columns[2:]})
+        code_expander(_api(result, "summary", setup, pick="table"), "trend_summary", "ts_trend_summary")
         st.caption("Trends are fitted against time, so gaps in the dates count. Slope: change per day and per "
                    "year (in the variable's units). p-value below 0.05: the trend is unlikely to be chance; with "
                    "seasonal or autocorrelated data it is optimistic (Remove seasonality helps with the first). R² (quadratic) well above R² (linear) means "

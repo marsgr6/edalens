@@ -118,6 +118,13 @@ recreates the chart from the processed CSV, with the same columns, settings and
 category orders; finishing touches EDALens adds (bar labels, step outlines, mean
 markers) are noted in comments.
 
+The Statistics and Time Series pages show **🐍 Python code** too, under their
+charts and main tables: the `eda.stats` or `eda.ts` call with the options set on
+the page (only those that differ from the defaults), with a `.py` download. Time
+Series code first loads the data as the page did (the processed CSV, the uploaded
+file's name, or the GitHub link) and prepares the series with `eda.ts.prepare`
+(date column, day/month order, frequency, aggregation, smoothing).
+
 Catplot and pairplot draw a random sample of 50,000 rows when the data is
 larger, so the browser stays responsive, and scatter draws that many points (its
 densities and fits use every row); tick **Use all rows** in the sidebar to draw
@@ -190,6 +197,11 @@ under a table on Statistics) to save it. The **Report** page collects them in or
 - **🔗 Publish link** serves the page from the app at `?report=<id>`. Published
   pages are saved in `~/.edalens/published` (or `EDALENS_PUBLISH_DIR`) and keep
   working after restarts; the newest 100 are kept.
+- **🐍 Python script** downloads a `.py` file that rebuilds the report: each
+  chart and table added from the app keeps the edalens call that made it, so the
+  script recomputes it from the data; text blocks, titles and notes are written
+  in, and the script ends by saving the HTML page. Items without a call (from
+  older sessions) are written in as they are. Works in browser mode too.
 - **💾 Send to Python** saves the report for `app.report()` when the app was
   started with `edalens.walk(df)` or `edalens.show()`.
 

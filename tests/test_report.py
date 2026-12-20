@@ -239,7 +239,7 @@ def test_send_to_python_saves_a_report_for_the_launcher(monkeypatch, tmp_path):
     app.session_state["report"] = sample_report()
     app.run()
     go_to(app, "Report")
-    button(app, "💾 Send to Python").click()
+    button(app, "💾 Send to Python (app.report())").click()
     app.run()
     assert not app.exception
 

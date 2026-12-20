@@ -230,7 +230,8 @@ def about():
 
 - **Advanced Controls**
   - Custom order for categorical variables (X, Hue, Facets), starting from the order set on the Load data page.
-  - "Python code" under the main charts recreates them with pandas and plotly express.
+  - "Python code" under the main charts and tables (Visualization, Statistics, Time Series) recreates them with edalens, and with pandas and plotly express where possible.
+  - The Report page downloads the whole report as a Python script that rebuilds it.
   - Save a whole session (data, steps, plot settings, report) to a file and open it later.
   - Faceting by row and column.
   - Optional swarm overlay for boxplots and violins.
