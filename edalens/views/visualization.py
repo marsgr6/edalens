@@ -265,7 +265,7 @@ def visualization(plots=None):
         'catplot': '🔀 catplot', 
         'missingno': '🕳️ missingno', 
         'pairplot': '🪟 pairplot',      # Represents a matrix grid of window panes
-        "heatmap": '🔥 heatmap · correlation',  # Correlation is its first view; the name says so.
+        "heatmap": '🔥 corr / heatmap',  # Correlation is its first view; the name says so.
         'ridges': '🏔️ ridges',
         'candlestick': '🕯️ candlestick',
         'waterfall': '🌊 waterfall'

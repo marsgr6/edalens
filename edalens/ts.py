@@ -781,20 +781,64 @@ def profiles(
 
 CALENDAR_YEAR_PX = 180  # Height per year of the daily calendar heatmap.
 CALENDAR_GREENS = ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"]
+COLORSCALES = (
+    "Viridis",
+    "Plasma",
+    "Inferno",
+    "Magma",
+    "Cividis",
+    "Blues",
+    "Greens",
+    "Reds",
+    "YlOrRd",
+    "RdYlBu",
+    "Turbo",
+    "Rainbow",
+    "Jet",
+    "Hot",
+    "Gray",
+)
+
+
+def _colorscale(name: str) -> list:
+    """Evenly spaced colours of a Plotly colour scale, or a clear error."""
+    from plotly.colors import sample_colorscale
+    from plotly.exceptions import PlotlyError
+
+    try:
+        return sample_colorscale(name, np.linspace(0, 1, 21).tolist())
+    except PlotlyError as exc:
+        raise EDALensError(
+            f"Unknown colorscale {name!r}. Use a Plotly name such as "
+            + ", ".join(COLORSCALES[:6])
+            + "."
+        ) from exc
+
+
+def _calendar_colors(colorscale: Optional[str]) -> dict:
+    """The daily calendar's colours: GitHub greens, or a Plotly colour scale."""
+    if colorscale is None:
+        return dict(colors=CALENDAR_GREENS, zero_color="#161b22", nan_color="aliceblue")
+    # No colour of its own for 0: it would also cover every negative value. Grey
+    # for missing days, since many scales start near white.
+    return dict(colors=_colorscale(colorscale), zero_color=None, nan_color="#d9d9d9")
 
 
 def calendar(
     series,
     *,
     kind: str = "daily",
-    colorscale: str = "Viridis",
+    colorscale: Optional[str] = None,
     variable: Optional[str] = None,
     **prepare_kwargs,
 ) -> Result:
     """A calendar heatmap of one variable: "daily" (every year, GitHub style) or
-    "hourly" (a month grid of hours, in ``colorscale``). Needs plotly-calheatmap."""
+    "hourly" (a month grid of hours). ``colorscale`` is a Plotly colour scale name;
+    None is GitHub greens for daily and Viridis for hourly. Needs plotly-calheatmap."""
     s = _series(series, prepare_kwargs)
     kind = _choice("kind", kind, ("daily", "hourly"))
+    if colorscale is not None:
+        _colorscale(colorscale)  # Refuses an unknown name.
     col = _variable(s, variable)
     try:
         from plotly_calheatmap import calheatmap, hourly_calheatmap
@@ -819,10 +863,8 @@ def calendar(
             data=daily,
             x="date",
             y=col,
-            colors=CALENDAR_GREENS,
             scale_type="linear",
-            zero_color="#161b22",
-            nan_color="aliceblue",
+            **_calendar_colors(colorscale),
             replace_nans_with_zeros=False,
             annotations=False,
             month_lines=True,
@@ -845,7 +887,7 @@ def calendar(
             data=hourly,
             x="datetime",
             y=col,
-            colorscale=colorscale,
+            colorscale=colorscale or "Viridis",
             title=f"Hourly {col} Heatmap ({s.agg_label})",
         )
         fig.update_layout(height=850)
@@ -884,6 +926,7 @@ def heatmap_profiles(
     *,
     profile: str = "monthly",
     agg: str = "mean",
+    colorscale: str = "Viridis",
     variable: Optional[str] = None,
     **prepare_kwargs,
 ) -> Result:
@@ -891,10 +934,12 @@ def heatmap_profiles(
     (columns); "yearly" is one row of years. Uses the dates as recorded.
 
     ``variable`` draws only that one; by default every prepared variable is drawn, one
-    row of panels each, with its own colour scale."""
+    row of panels each, with its own colour range. ``colorscale`` is a Plotly colour
+    scale name, used for every variable."""
     s = _series(series, prepare_kwargs)
     profile = _choice("profile", profile, tuple(HEATMAP_PROFILES))
     agg = _choice("agg", agg, PROFILE_AGGREGATIONS)
+    _colorscale(colorscale)  # Refuses an unknown name.
     names = [_variable(s, variable)] if variable is not None else list(s.variables)
     frame = s.raw[names].copy()
     index = frame.index
@@ -911,6 +956,7 @@ def heatmap_profiles(
         s,
         profile=profile,
         agg=agg,
+        colorscale=colorscale,
         variable=variable
         if variable is not None
         else (names[0] if len(names) == 1 else None),
@@ -931,11 +977,13 @@ def heatmap_profiles(
     if len(names) == 1:
         col, matrix = names[0], matrices[names[0]]
         fig = figs.heatmap_profile_figure(
-            matrix, col, x_label, y_label, x_names, matrix.index, title
+            matrix, col, x_label, y_label, x_names, matrix.index, title, colorscale
         )
         result.tables["matrix"] = matrix
     else:
-        fig = figs.heatmap_profiles_figure(matrices, x_label, y_label, x_names, title)
+        fig = figs.heatmap_profiles_figure(
+            matrices, x_label, y_label, x_names, title, colorscale
+        )
         result.tables["matrix"] = pd.concat(matrices, names=["variable"])
     result.figures["heatmap"] = fig
     return result
