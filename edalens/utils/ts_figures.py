@@ -244,9 +244,9 @@ def profiles_figure(frame: pd.DataFrame, summaries: dict, variables: Sequence[st
 
 
 def heatmap_profile_figure(matrix: pd.DataFrame, value: str, x_label: str, y_label: str, x_names: Sequence,
-                           y_names: Sequence, title: str) -> go.Figure:
+                           y_names: Sequence, title: str, colorscale: str = "Viridis") -> go.Figure:
     fig = px.imshow(matrix, labels=dict(x=x_label, y=y_label, color=value), x=list(x_names), y=list(y_names),
-                    aspect="auto", color_continuous_scale="Viridis")
+                    aspect="auto", color_continuous_scale=colorscale)
     fig.update_layout(
         title=title, xaxis_title=x_label, yaxis_title=y_label,
         coloraxis_colorbar=dict(title=value, thickness=20, len=0.8, x=1., y=0.5, yanchor="middle",
@@ -256,7 +256,7 @@ def heatmap_profile_figure(matrix: pd.DataFrame, value: str, x_label: str, y_lab
 
 
 def heatmap_profiles_figure(matrices: dict, x_label: str, y_label: str, x_names: Sequence, title: str,
-                            ) -> go.Figure:
+                            colorscale: str = "Viridis") -> go.Figure:
     """One heatmap row per variable (``matrices[variable]``, all with the same columns), each
     with its own colour scale and colour bar beside it, since the variables' units differ."""
     names = list(matrices)
@@ -269,7 +269,7 @@ def heatmap_profiles_figure(matrices: dict, x_label: str, y_label: str, x_names:
                                  hovertemplate=f"{x_label}: %{{x}}<br>{y_label}: %{{y}}<br>{col}: %{{z:.2f}}"
                                                "<extra></extra>"), row=i, col=1)
         domain = fig.layout["yaxis" if i == 1 else f"yaxis{i}"].domain
-        fig.update_layout({axis: dict(colorscale="Viridis", colorbar=dict(
+        fig.update_layout({axis: dict(colorscale=colorscale, colorbar=dict(
             title=col, thickness=15, len=(domain[1] - domain[0]) * 0.95, y=sum(domain) / 2, yanchor="middle",
             x=1.0, tickformat=".2f"))})
         fig.update_yaxes(title_text=y_label, type="category", row=i, col=1)

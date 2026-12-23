@@ -505,14 +505,14 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             horizontal=True,
             help="Daily: full years visible. Hourly: detailed month grid with hours"
         )
-        colorscale = "Viridis"
-        if heatmap_type == "Hourly":
-            colorscale = st.selectbox(
-                "Choose Colorscale",
-                options=["Viridis", "Plasma", "Inferno", "Magma", "Cividis", "Blues", "Greens", "Reds", "YlOrRd",
-                         "RdYlBu", "Turbo", "Rainbow", "Jet", "Hot", "Gray"],
-                index=0,
-            )
+        # Each type keeps its own choice; the first option is its default.
+        first = "GitHub greens" if heatmap_type == "Daily" else "Viridis"
+        colorscale = st.selectbox(
+            "Colour map",
+            [first, *(c for c in ts.COLORSCALES if c != first)],
+            key=f"calendar_colorscale_{heatmap_type.lower()}",
+        )
+        colorscale = None if colorscale == first else colorscale
         try:
             result = ts.calendar(series, kind=heatmap_type.lower(), colorscale=colorscale, variable=selected_col)
         except EDALensError as exc:
@@ -531,10 +531,12 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             ["Mean", "Median", "Sum", "Min", "Max", "Std"],
             key="heatmap_agg_method"
         )
+        colorscale = st.selectbox("Colour map", ts.COLORSCALES, key="heatmap_profile_colorscale")
         profile, heading = profiles[profile_type]
         st.subheader(heading)
         # Several variables: a row each (series holds only the selected ones).
-        result = ts.heatmap_profiles(series, profile=profile, agg=heatmap_agg_method.lower())
+        result = ts.heatmap_profiles(series, profile=profile, agg=heatmap_agg_method.lower(),
+                                     colorscale=colorscale)
         plotly_chart(result.figure(), api=_api(result, None, setup))
 
     elif analysis_section == "Forecasting":

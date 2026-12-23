@@ -593,3 +593,48 @@ def test_gaps_stay_empty_when_the_seasons_are_removed():
         and adjusted.notna().sum() == values.notna().sum()
     )
     assert removed == ["month", "hour"] and not skipped
+
+
+def _calendar_scale(**options):
+    dates = pd.date_range("2023-01-01", periods=300)
+    values = np.arange(300.0) - 100
+    values[20] = np.nan
+    frame = pd.DataFrame({"d": dates, "v": values})
+    fig = ts.calendar(frame, date="d", **options).figure()
+    heat = next(t for t in fig.data if t.type == "heatmap")
+    return [color for _, color in heat.colorscale]
+
+
+def test_daily_calendar_takes_a_colour_map():
+    greens = _calendar_scale()
+    assert "#39d353" in greens and "aliceblue" in greens
+    viridis = _calendar_scale(colorscale="Viridis")
+    assert viridis[0] == "#d9d9d9"  # Missing days.
+    assert viridis[-1] == "rgb(253, 231, 37)"
+    assert "#161b22" not in viridis  # Negative values keep their own colours.
+    assert _calendar_scale(colorscale="Blues") != viridis
+
+
+def test_calendar_refuses_an_unknown_colour_map():
+    with pytest.raises(EDALensError, match="Unknown colorscale"):
+        _calendar_scale(colorscale="nope")
+
+
+def test_heatmap_profiles_take_a_colour_map_for_every_variable():
+    s = ts.prepare(three_series(), variables=["a", "b"])
+    both = ts.heatmap_profiles(s, colorscale="Blues").figure().layout
+    one = ts.heatmap_profiles(s, colorscale="Blues", variable="a").figure().layout
+    default = ts.heatmap_profiles(s).figure().layout
+    blues = both.coloraxis.colorscale
+    assert blues == both.coloraxis2.colorscale == one.coloraxis.colorscale
+    assert blues != default.coloraxis.colorscale
+
+
+@pytest.mark.parametrize(
+    "tool, options",
+    [("heatmap_profiles", {}), ("calendar", {"kind": "hourly"})],
+)
+def test_heatmaps_refuse_an_unknown_colour_map(tool, options):
+    s = ts.prepare(three_series(), variables="a")
+    with pytest.raises(EDALensError, match="Unknown colorscale"):
+        getattr(ts, tool)(s, colorscale="nope", **options)

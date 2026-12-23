@@ -132,3 +132,32 @@ def test_statistics_and_visualization_keep_their_controls_too(monkeypatch):
     assert control(app, "selectbox", "Show as").value == shown
     go(app, "Statistics")
     assert control(app, "radio", "Outliers counted by").value == other
+
+
+def test_calendar_colour_map_is_kept_for_each_type(monkeypatch):
+    app = ts_app(monkeypatch)
+    go(app, "Calendar Heatmap")
+    assert control(app, "selectbox", "Colour map").value == "GitHub greens"
+    control(app, "selectbox", "Colour map").set_value("Plasma")
+    app.run()
+    assert not app.exception
+    assert any("colorscale='Plasma'" in c.value for c in app.code)
+    control(app, "radio", "Select heatmap type").set_value("Hourly")
+    app.run()
+    assert not app.exception
+    assert control(app, "selectbox", "Colour map").value == "Viridis"
+    control(app, "radio", "Select heatmap type").set_value("Daily")
+    app.run()
+    assert control(app, "selectbox", "Colour map").value == "Plasma"
+
+
+def test_heatmap_profiles_colour_map_is_in_the_code_and_kept(monkeypatch):
+    app = ts_app(monkeypatch)
+    go(app, "Heatmap Profiles")
+    control(app, "selectbox", "Colour map").set_value("YlOrRd")
+    app.run()
+    assert not app.exception
+    assert any("colorscale='YlOrRd'" in c.value for c in app.code)
+    go(app, "Trend Analysis")
+    go(app, "Heatmap Profiles")
+    assert control(app, "selectbox", "Colour map").value == "YlOrRd"
