@@ -182,7 +182,7 @@ class Report:
         Items the app made keep their edalens call, so the script recomputes them from the
         data; the others (and reports from older sessions) are written in as they are.
         """
-        from edalens.utils.apicode import IMPORTS, ApiCode, literal
+        from edalens.utils.apicode import IMPORTS, ApiCode, literal, needed_setup
 
         lines = [f'"""{self.title}: rebuilt with EDALens.', "",
                  "Run it next to the data files it reads (for the app's data: Load data page →",
@@ -195,7 +195,7 @@ class Report:
         if need_io:
             lines.append("import io")
         lines += ["", f"report = eda.Report({literal(self.title)}, columns={self.columns})"]
-        done = set()  # Setup lines already written (the data is loaded once).
+        current: dict = {}  # Variable -> the setup line that last set it.
         for number, item in enumerate(self.items, 1):
             lines += ["", f"# {number}. {item.title}"]
             api = ApiCode.from_dict(item.code)
@@ -204,9 +204,7 @@ class Report:
                 lines.append(f"report.add_text({literal(item.title)}, {literal(item.note)})")
                 continue
             if api is not None:
-                new = [line for line in api.setup if line not in done]
-                lines += new
-                done.update(new)
+                lines += needed_setup(api.setup, current)
                 if api.comment:
                     lines.append(api.comment)
             if item.kind == TABLE:

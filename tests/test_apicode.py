@@ -429,3 +429,61 @@ def test_add_to_report_keeps_the_code_and_the_report_page_offers_the_script(
     assert any("download=" in m.value and ".py" in m.value for m in report.markdown)
     script = next(c.value for c in report.code if "report = eda.Report(" in c.value)
     assert "eda.stats.compare(" in script and "report.add_table(table" in script
+
+
+def test_a_report_script_prepares_each_series_again_after_another_one(tmp_path):
+    # Daily, hourly, daily: the third item needs its own series, not the one the second left.
+    dates = pd.date_range("2024-01-01", periods=24 * 40, freq="h")
+    frame = pd.DataFrame(
+        {"date": dates, "a": np.sin(np.arange(len(dates)) / 5) + dates.dayofyear / 10}
+    )
+    frame.to_csv(tmp_path / "processed_dataset.csv", index=False)
+    report = Report("mixed")
+    for freq in ("daily", None, "daily", "daily"):
+        series = eda.ts.prepare(frame, date="date", variables="a", freq=freq)
+        setup = [
+            LOAD_PROCESSED,
+            call("ts.prepare", "df", dict(date="date", variables=["a"], freq=freq)),
+        ]
+        setup[1] = f"series = {setup[1]}"
+        result = eda.ts.plot(series)
+        report.add(
+            result.figure(),
+            code=result_code(result, name="a", first="series", setup=setup).to_dict(),
+        )
+    script = report.to_python("mixed")
+    assert (
+        script.count("series = ") == 3
+    )  # Not again for the fourth item, which can use the third's.
+    assert script.count("pd.read_csv") == 1  # The data did not change.
+    space = {}
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        exec(script, space)
+    finally:
+        os.chdir(cwd)
+    points = [len(item.plotly_figure().data[0].x) for item in space["report"].items]
+    assert points == [len(item.plotly_figure().data[0].x) for item in report.items]
+
+
+def test_a_report_script_loads_the_data_again_after_another_file(tmp_path):
+    for name, value in (("one", 1), ("two", 2)):
+        pd.DataFrame({"v": [value] * 3}).to_csv(tmp_path / f"{name}.csv", index=False)
+    report = Report("files")
+    for name in ("one", "two", "one"):
+        path = str(tmp_path / f"{name}.csv")
+        code = {
+            "expr": "pd.DataFrame({'v': copy})",
+            "comment": "",
+            "setup": [f"df = pd.read_csv({path!r})", "copy = df['v']"],
+        }
+        report.add_table(pd.read_csv(path), name, code=code)
+    space = {}
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        exec(report.to_python("files"), space)
+    finally:
+        os.chdir(cwd)
+    assert [item.frame()["v"][0] for item in space["report"].items] == [1, 2, 1]

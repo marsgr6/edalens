@@ -2787,8 +2787,12 @@ def _missingness_order(data, what):
     )
 
 
+MATRIX_ROWS = 5_000  # A longer missing-data matrix is drawn in blocks of rows.
+
+
 def missing(data, *, kind="matrix", hide_complete=False) -> Result:
-    """Where values are missing. ``kind``: "matrix" (present/missing per row and column),
+    """Where values are missing. ``kind``: "matrix" (present/missing per row and column; over
+    5,000 rows, the share present in each block of consecutive rows, as its title says),
     "bars" (non-missing count per column; ``hide_complete`` leaves out full columns),
     "heatmap" (how missingness correlates between columns, clustered) or "dendrogram".
     The count of missing values per column is ``table("summary")``."""
@@ -2800,6 +2804,15 @@ def missing(data, *, kind="matrix", hide_complete=False) -> Result:
     )
     if kind == "matrix":
         mapped_data = (~data.isna()).astype(int)
+        block = -(-len(mapped_data) // MATRIX_ROWS)
+        if (
+            block > 1
+        ):  # Browsers draw nothing for a heatmap of many tens of thousands of rows.
+            first = mapped_data.index[::block]
+            mapped_data = mapped_data.groupby(
+                np.arange(len(mapped_data)) // block
+            ).mean()
+            mapped_data.index = first
         fig = px.imshow(
             mapped_data.values,
             labels=dict(x="Columns", y="Rows", color="Present"),
@@ -2812,6 +2825,8 @@ def missing(data, *, kind="matrix", hide_complete=False) -> Result:
             height=600,
         )
         title = "Missing Data Matrix (1 = Present, 0 = Missing)"
+        if block > 1:
+            title = f"Missing Data Matrix (share present in each {block} rows)"
         fig.update_layout(title=title)
     elif kind == "bars":
         mapped_data = data.notnull().astype(int)

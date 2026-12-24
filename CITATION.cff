@@ -11,7 +11,7 @@ authors:
     given-names: "Daniel"
   - family-names: "Clairand"
     given-names: "Jean-Michel"
-version: 0.5.10
+version: 0.5.11
 date-released: "2026-12-24"
 # TODO: add the Zenodo DOI once the release is archived.
 license: GPL-3.0-or-later
