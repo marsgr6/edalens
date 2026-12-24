@@ -3,6 +3,15 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## 0.5.12 (2026-12-24)
+
+- New: "↺ Reset this plot" in the sidebar puts a plot's own options back to their defaults (every
+  plot, statistics section and time series section); the other plots keep theirs. "↺ Reset shared
+  controls" does the same for the controls plots have in common (variables, color, frequency...).
+- Candlestick and waterfall each keep their own "Day First" choice.
+- Calendar Heatmap: the variable can be changed again when "Use multiple variables" is ticked. Before,
+  the dropdown went back to the first chosen variable.
+
 ## 0.5.11 (2026-12-24)
 
 - **Results that change:** the report's Python script prepares a series again when another item

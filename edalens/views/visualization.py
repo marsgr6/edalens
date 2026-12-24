@@ -5,7 +5,7 @@ import streamlit as st
 
 from edalens import viz
 from edalens.result import EDALensError
-from edalens.utils import codegen
+from edalens.utils import codegen, keep
 from edalens.utils.categories import default_order, is_text_like, natural_sort, text_columns  # noqa: F401 (natural_sort: home)
 from edalens.utils.data_processing import parse_dates
 from edalens.utils.plot_utils import (
@@ -13,7 +13,7 @@ from edalens.utils.plot_utils import (
     HEATMAP_ROW_ORDERS, HEATMAP_SCALINGS, LINE_AGGREGATIONS, LINE_INTERVALS, MARGINAL_KINDS, RAW_VALUES, date_values,
     group_dates, has_weekend_dates,
 )
-from edalens.utils.ui import plotly_chart, show_notes, start_charts
+from edalens.utils.ui import plotly_chart, reset_buttons, show_notes, start_charts
 
 warnings.filterwarnings('ignore')
 
@@ -157,6 +157,16 @@ def visualization(plots=None):
         st.session_state["x_zone"] = state["x"]
         st.session_state["y_zone"] = state["y"]
 
+    def reset_plot():
+        # A module that opens on a shortcut (--module viz.clustermap) goes back to it.
+        plot = st.session_state._plot_type_selector
+        keep.reset(f"viz:{plot}", f"{plot}_module_preset")
+
+    def reset_shared():
+        keep.reset("viz", "viz_memory", "viz_auto", "category_orders", "category_orders_version")
+        st.session_state.viz_state.update(x=None, y=None, color="None", facet_col="None", facet_row="None", size="None")
+        handle_plot_change()  # X and Y as when the plot is first chosen.
+
     def order_select(label, var, values, sort=True):
         """A "Custom Order" multiselect whose order is kept per column for every plot.
 
@@ -182,7 +192,8 @@ def visualization(plots=None):
             default = present
         # A stable key keeps the widget (and an open dropdown) steady while it is edited;
         # a widget that was not shown last run starts again from the saved order.
-        chosen = st.multiselect(label, options=present, default=default, key=f"category_order_{version}_{label}")
+        with keep.scope("viz"):  # An order belongs to its column, in every plot.
+            chosen = st.multiselect(label, options=present, default=default, key=f"category_order_{version}_{label}")
         if chosen != default:  # Only a user edit updates the shared order.
             known = set(saved["known"]) if saved else set()
             store[var] = {"order": list(chosen), "known": list(known | set(present))}
@@ -203,6 +214,7 @@ def visualization(plots=None):
                 st.warning(f"⚠️ High cardinality in `{var_name}` ({n_unique} unique values). Rendering may be slow or cluttered.")
 
     # --- SIDEBAR CONTROLS (Plot Type & Risk) ---
+    keep.set_scope("viz")  # Shared by every plot, up to the plot's own options.
     with st.sidebar:
         st.markdown("### Controls")
         risk_it_all = st.checkbox("Risk It All (Unlock all variable mappings)", value=False, key="risk_it_all")
@@ -237,7 +249,10 @@ def visualization(plots=None):
         st.session_state._plot_type_selector = PLOT_TYPES[0]
         handle_plot_change()
     current_plot = st.session_state._plot_type_selector
-    
+    reset_buttons(f"viz:{current_plot}", "viz",
+                  "The controls every plot shares: X, Y, Color, Facets, Size, Risk It All, Use all rows and the "
+                  "custom orders. Changes the other plots too.", on_own=reset_plot, on_shared=reset_shared)
+
     x_opts, y_opts = role_options(current_plot, risk_it_all)
 
     cat_opts = ["None"] + (data.columns.tolist() if risk_it_all else categorical_cols)
@@ -277,14 +292,15 @@ def visualization(plots=None):
         if len(PLOT_TYPES) == 1:  # One plot: nothing to choose.
             st.markdown(PLOT_ICONS.get(PLOT_TYPES[0], PLOT_TYPES[0]))
         else:
-            st.selectbox(
-                "Plot",
-                PLOT_TYPES,
-                key="_plot_type_selector",
-                label_visibility="collapsed",
-                on_change=handle_plot_change,
-                format_func=lambda x: PLOT_ICONS.get(x, x)  # Shows icons without changing the actual value
-            )
+            with keep.scope(None):  # A reset does not change the plot.
+                st.selectbox(
+                    "Plot",
+                    PLOT_TYPES,
+                    key="_plot_type_selector",
+                    label_visibility="collapsed",
+                    on_change=handle_plot_change,
+                    format_func=lambda x: PLOT_ICONS.get(x, x)  # Shows icons without changing the actual value
+                )
     with z2:
         st.markdown("**X**")
         mapping_zone("X", x_opts, "x_zone", s_x, role="x")
@@ -379,6 +395,8 @@ def visualization(plots=None):
 
     max_rows = None if use_all_rows else viz.SAMPLE_ROWS
     strict = not risk_it_all
+
+    keep.set_scope(f"viz:{plot_type}")
 
     # Plot rendering function
     def render_plot():
@@ -738,7 +756,8 @@ def visualization(plots=None):
                     st.info(f"ℹ️ {plot_type.capitalize()} plots do not use {', '.join(unused)}.")
 
                 with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                    dayfirst = st.checkbox("Day First when X holds dates (e.g., 31/12/2023)", value=True)
+                    dayfirst = st.checkbox("Day First when X holds dates (e.g., 31/12/2023)", value=True,
+                                           key=f"{plot_type}_dayfirst")
                     x_values = data[var_x].dropna()
                     orders = {}
                     # Dates are plotted in date order; other text gets a custom order.

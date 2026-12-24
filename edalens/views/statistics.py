@@ -6,10 +6,10 @@ import streamlit as st
 
 from edalens import stats as tools
 from edalens.result import EDALensError
-from edalens.utils import fitting, stats
+from edalens.utils import fitting, keep, stats
 from edalens.utils.data_processing import OperationError, run_operation
 from edalens.utils.apicode import LOAD_PROCESSED, ApiCode, Source, call, literal, result_code
-from edalens.utils.ui import code_expander, plotly_chart, report, show_notes, start_charts
+from edalens.utils.ui import code_expander, plotly_chart, report, reset_buttons, show_notes, start_charts
 
 MAX_CRAMER_LEVELS = 50  # Categorical columns with more levels are left out of Cramér's V.
 FLAGGED_ROWS_SHOWN = 500
@@ -485,6 +485,8 @@ def statistics() -> None:
     numeric = [c for c in st.session_state.get("current_numeric_cols", []) if c in df.columns]
     categorical = [c for c in st.session_state.get("current_categorical_cols", []) if c in df.columns]
     section = st.radio("Section", SECTIONS, horizontal=True, key="stats_section", label_visibility="collapsed")
+    keep.set_scope(f"stats:{section}")
+    reset_buttons(f"stats:{section}", label="section")
     if section == "Summary":
         _summary(df)
     elif section == "Compare groups":
