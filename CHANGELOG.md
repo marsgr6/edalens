@@ -3,6 +3,20 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## 0.5.13 (2026-12-24)
+
+Charts that did not read well, mostly once saved as PDF:
+
+- Violins with a color end at the smallest and largest value of their own group. Before, each one
+  was stretched to those of the whole color. Boxes and violins name their axes.
+- PDFs and saved HTML reports made in the app have the colors of the screen. Before, lines without a
+  color of their own came out black, such as "Observed" and "Forecast". Those two now have fixed,
+  different colors in the forecast and changepoint charts.
+- PDFs: the title of Trend Analysis no longer covers its legend, a legend under the plot no longer
+  covers the axis title, long titles are made smaller instead of cut off, and larger text shows
+  fewer axis labels.
+- The heatmap of observations no longer cuts off its axis title.
+
 ## 0.5.12 (2026-12-24)
 
 - New: "↺ Reset this plot" in the sidebar puts a plot's own options back to their defaults (every

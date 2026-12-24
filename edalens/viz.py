@@ -866,8 +866,7 @@ def boxes(
                     points=point_mode,
                     box_visible=True,
                     meanline_visible=True,
-                    spanmode="manual",
-                    span=[values.min(), values.max()],
+                    spanmode="hard",  # Each violin ends at its own smallest and largest value.
                 )
             )
 
@@ -1064,6 +1063,14 @@ def boxes(
         boxmode="group" if grouped else "overlay",
         violinmode="group" if grouped else "overlay",
     )
+    value_axis, category_axis = (
+        (fig.update_yaxes, fig.update_xaxes)
+        if orientation == "v"
+        else (fig.update_xaxes, fig.update_yaxes)
+    )
+    value_axis(title_text=num_var)
+    if cat_var:
+        category_axis(title_text=cat_var)
     if single_var:
         if orientation == "v":
             fig.update_xaxes(showticklabels=False, title_text="", range=[-0.5, 0.5])
@@ -1123,10 +1130,7 @@ def boxes(
             # off its category; overlay keeps them centred.
             fig.update_layout(boxmode="overlay", violinmode="overlay")
         if tplot == "violin":
-            for trace in fig.data:
-                ys = trace.y if orientation == "v" else trace.x
-                if ys is not None and len(ys) > 0:
-                    trace.update(spanmode="manual", span=[min(ys), max(ys)])
+            fig.update_traces(spanmode="hard")
         if band_interval:
             _, _, panels = facet_panels(
                 facet_data, facet_col_used, facet_row_used, facet_orders, bottom_up=True

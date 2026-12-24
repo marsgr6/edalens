@@ -1,8 +1,12 @@
 """Streamlit-free figure export: Plotly and matplotlib figures as PDF bytes."""
 
 import io
+import json
+import re
+import sys
 
 import plotly.graph_objects as go
+from plotly.utils import PlotlyJSONEncoder
 
 PDF_HELP = (
     "PDF export renders the chart with kaleido: `pip install -U 'edalens[pdf]'` "
@@ -23,6 +27,45 @@ PLOTLY_MARGIN_PX = dict(l=80, r=80, t=100, b=80)
 PDF_SIZE_PX = (1000, 600)
 # Larger text needs wider gaps between subplots; panels keep at least this share.
 MIN_PANEL_SHARE = 0.5
+
+
+# In the app, Plotly's default template is Streamlit's: its colours are placeholders
+# ("#000001", "#000002"...) that Streamlit's page replaces while drawing. Anywhere else they
+# are all black. These are the ones its light theme draws, by role: the placeholders' numbers
+# change between Streamlit versions.
+_CATEGORIES = ("#0068c9", "#83c9ff", "#ff2b2b", "#ffabab", "#29b09d", "#7defa1", "#ff8700", "#ffd16a", "#6d3fc0",
+               "#d5dae5")
+_SEQUENTIAL = ("#e4f5ff", "#c7ebff", "#a6dcff", "#83c9ff", "#60b4ff", "#3d9df3", "#1c83e1", "#0068c9", "#0054a3",
+               "#004280")
+_DIVERGING = ("#7d353b", "#bd4043", "#ff4b4b", "#ff8c8c", "#ffc7c7", "#a6dcff", "#60b4ff", "#1c83e1", "#0054a3",
+              "#004280")
+_ROLES = {"INCREASING": "#29b09d", "DECREASING": "#ff2b2b", "TOTAL": "#0068c9", "FADED_TEXT_70": "#7f838c",
+          "GRAY_70": "#7f838c", "BODY_TEXT": "#31333f", "GRAY_90": "#31333f", "BG_COLOR": "#ffffff",
+          "FADED_TEXT_05": "#f9f9fb", "BG_MIX": "#c8d4e3",
+          **{f"CATEGORY_{i}": c for i, c in enumerate(_CATEGORIES)},
+          **{f"SEQUENTIAL_{i}": c for i, c in enumerate(_SEQUENTIAL)},
+          **{f"DIVERGING_{i}": c for i, c in enumerate((*_DIVERGING, _DIVERGING[-1]))}}  # Some versions have 11.
+_PLACEHOLDER = re.compile(r'"(#0000\d\d)"')
+
+
+def _placeholders() -> dict:
+    """Each placeholder colour of the Streamlit in use, and the colour it stands for. Empty
+    outside the app: nothing here loads Streamlit."""
+    theme = sys.modules.get("streamlit.elements.lib.streamlit_plotly_theme")
+    found = {getattr(theme, role, None): color for role, color in _ROLES.items()}
+    return {k: v for k, v in found.items() if isinstance(k, str)}
+
+
+def with_real_colors(fig: go.Figure) -> go.Figure:
+    """``fig`` with Streamlit's placeholder colours replaced by those shown on screen (the
+    figure itself when it has none)."""
+    colors = _placeholders()
+    if not colors:
+        return fig
+    text = json.dumps(fig.to_plotly_json(), cls=PlotlyJSONEncoder)
+    if not any(found in colors for found in _PLACEHOLDER.findall(text)):
+        return fig
+    return go.Figure(json.loads(_PLACEHOLDER.sub(lambda m: f'"{colors.get(m[1], m[1])}"', text)))
 
 
 class ExportError(RuntimeError):
@@ -81,7 +124,7 @@ def _widen_gaps(layout: dict, axis: str, scale: float) -> None:
 def scaled_figure(fig: go.Figure, context: str = DEFAULT_CONTEXT) -> go.Figure:
     """A copy of ``fig`` with text, lines and markers scaled for ``context``."""
     scale = CONTEXTS[context]
-    spec = fig.to_dict()
+    spec = with_real_colors(fig).to_dict()
     layout = spec.setdefault("layout", {})
     _scale_fonts(spec, scale)
     # Unset sizes inherit layout.font (titles are 1.4x it), so this scales the rest.
@@ -103,25 +146,63 @@ def scaled_figure(fig: go.Figure, context: str = DEFAULT_CONTEXT) -> go.Figure:
         margin = layout.setdefault("margin", {})
         for side, px in PLOTLY_MARGIN_PX.items():
             margin[side] = margin.get(side, px) * scale
+        for name, axis in layout.items():  # Larger labels: fewer of them.
+            if name.startswith(("xaxis", "yaxis")) and isinstance(axis, dict) and axis.get("nticks"):
+                axis["nticks"] = max(int(axis["nticks"] / scale), 2)
         _widen_gaps(layout, "yaxis", scale)
         _widen_gaps(layout, "xaxis", scale)
     layout.setdefault("width", PDF_SIZE_PX[0])
     layout.setdefault("height", PDF_SIZE_PX[1])
     _clear_the_top(spec, scale)
+    _clear_the_bottom(spec, scale)
     return go.Figure(spec)
 
 
-def _legend_rows(layout: dict, names: list, font: float) -> int:
-    """About how many rows a horizontal legend of ``names`` wraps to across the plot."""
+def _legend_rows(layout: dict, groups: list, font: float) -> int:
+    """About how many rows a horizontal legend wraps to across the plot. ``groups``: the names
+    in each legend group; Plotly stacks a group's names in a column, columns side by side."""
     margin = layout.get("margin", {})
     width = layout["width"] - margin.get("l", PLOTLY_MARGIN_PX["l"]) - margin.get("r", PLOTLY_MARGIN_PX["r"])
-    rows, used = 1, 0.0
-    for name in names:
-        entry = len(str(name)) * 0.6 * font + 3.5 * font  # Text, then the line sample and gaps.
+    widths = [max(len(str(name)) for name in names) * 0.6 * font + 3.5 * font for names in groups]  # Text, sample, gaps.
+    if all(len(names) == 1 for names in groups) and sum(widths) > width:  # Equal columns, as Plotly wraps them.
+        columns = max(int(width // max(widths)), 1)
+        return -(-len(groups) // columns)
+    rows, tallest, used = 0, 0, 0.0
+    for names, entry in zip(groups, widths):
         if used and used + entry > width:
-            rows, used = rows + 1, 0.0
+            rows, tallest, used = rows + tallest, 0, 0.0
         used += entry
-    return rows
+        tallest = max(tallest, len(names))
+    return rows + tallest
+
+
+def _legend_groups(spec: dict) -> list:
+    """The names in the legend, by legend group (a trace without one is its own group)."""
+    entries: dict = {}
+    for i, t in enumerate(spec.get("data", [])):
+        if t.get("name") and t.get("showlegend", True):
+            entries.setdefault(t.get("legendgroup") or f"trace {i}", []).append(t["name"])
+    return list(entries.values())
+
+
+def _clear_the_bottom(spec: dict, scale: float) -> None:
+    """A legend under the plot goes below the axis labels and title, with room for its rows:
+    placed as a share of the plot, it would cover the axis title when the text is larger."""
+    layout = spec["layout"]
+    legend = layout.get("legend") or {}
+    if legend.get("orientation") != "h" or (legend.get("y") or 0) >= 0:
+        return
+    font = layout.get("font", {}).get("size", PLOTLY_FONT_PX * scale)
+    axis_px = 5 * font  # Tick labels, then the axis title.
+    margin = layout.setdefault("margin", {})
+    before, tall = margin.get("b", PLOTLY_MARGIN_PX["b"]), layout["height"]
+    margin["b"] = axis_px + _legend_rows(layout, _legend_groups(spec), font) * font * 1.6 + 8 * scale
+    layout["height"] = tall + max(margin["b"] - before, 0)  # The page grows, not the plot shrinks.
+    title = layout.get("title")
+    if isinstance(title, dict) and title.get("yref") == "container" and "y" in title:  # As far from the top as before.
+        layout["title"] = {**title, "y": 1 - (1 - title["y"]) * tall / layout["height"]}
+    plot_px = layout["height"] - margin.get("t", PLOTLY_MARGIN_PX["t"]) - margin["b"]
+    layout["legend"] = {**legend, "yanchor": "top", "y": -axis_px / max(plot_px, 1)}
 
 
 def _clear_the_top(spec: dict, scale: float) -> None:
@@ -132,9 +213,9 @@ def _clear_the_top(spec: dict, scale: float) -> None:
     font = layout.get("font", {}).get("size", PLOTLY_FONT_PX * scale)
     legend = layout.get("legend") or {}
     above = legend.get("orientation") == "h" and (legend.get("y") or 0) >= 1
-    names = [t.get("name") for t in spec.get("data", []) if t.get("name") and t.get("showlegend", True)]
-    seen = {t.get("legendgroup") or t.get("name") for t in spec.get("data", [])}
-    legend_px = _legend_rows(layout, names, font) * font * 1.6 + 8 * scale if above and len(seen) > 1 else 0
+    entries = _legend_groups(spec)
+    shown = sum(len(names) for names in entries)
+    legend_px = _legend_rows(layout, entries, font) * font * 1.6 + 8 * scale if above and shown > 1 else 0
     # Panel titles (make_subplots) sit just above the top panel: the legend goes above them.
     panel_titles = any(a.get("yref") == "paper" and (a.get("y") or 0) >= 0.99 and a.get("yanchor") == "bottom"
                        for a in layout.get("annotations", []))
@@ -147,6 +228,10 @@ def _clear_the_top(spec: dict, scale: float) -> None:
     if not text and not legend_px:
         return
     size = (title.get("font") or {}).get("size") or font * 17 / 12  # Plotly's title size.
+    longest = max((len(re.sub(r"<[^>]*>", "", line)) for line in (text or "").split("<br>")), default=0)
+    if longest * 0.56 * size > layout["width"] * 0.96:  # Wider than the page: smaller, not cut off.
+        size = layout["width"] * 0.96 / (longest * 0.56)
+        title = {**title, "font": {**(title.get("font") or {}), "size": size}}
     pad = 16 * scale
     title_px = size * 1.3 * (text.count("<br>") + 1) if text else 0
     margin = layout.setdefault("margin", {})

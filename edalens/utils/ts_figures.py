@@ -11,10 +11,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from edalens.utils.forecasting import _fill
+from edalens.utils.forecasting import FORECAST_COLOR, OBSERVED_COLOR, _fill
 
 ANOMALY_COLOR = "#d62728"
 SERIES_COLORS = px.colors.qualitative.Plotly
+TREND_COLOR = "#222222"
 TOP_LEGEND = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
 
 
@@ -283,9 +284,12 @@ def heatmap_profiles_figure(matrices: dict, x_label: str, y_label: str, x_names:
 def changepoint_figure(data: pd.DataFrame, prediction: pd.DataFrame, changepoints, title: str) -> go.Figure:
     """One series with Prophet's fit and trend, and its changepoints as red dotted lines."""
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=data["ds"], y=data["y"], name="Observed", mode="lines", line=dict(width=2)))
-    fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction["yhat"], name="Forecast"))
-    fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction["trend"], name="Trend", line=dict(dash="dash")))
+    fig.add_trace(go.Scatter(x=data["ds"], y=data["y"], name="Observed", mode="lines",
+                             line=dict(color=OBSERVED_COLOR, width=2)))
+    fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction["yhat"], name="Forecast", mode="lines",
+                             line=dict(color=FORECAST_COLOR)))
+    fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction["trend"], name="Trend", mode="lines",
+                             line=dict(color=TREND_COLOR, dash="dash", width=3)))
     for cp in changepoints:
         fig.add_vline(x=pd.to_datetime(cp), line=dict(color="red", dash="dot", width=2))
     fig.update_layout(title=title, xaxis_title="Date", height=650)

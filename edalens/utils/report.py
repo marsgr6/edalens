@@ -25,7 +25,7 @@ from typing import Optional, Union
 import plotly.graph_objects as go
 import plotly.io as pio
 
-from edalens.utils.export import DEFAULT_CONTEXT, PDF_HELP, ExportError, figures_pdf
+from edalens.utils.export import DEFAULT_CONTEXT, PDF_HELP, ExportError, figures_pdf, with_real_colors
 
 PLOTLY = "plotly"
 IMAGE = "image"
@@ -312,7 +312,7 @@ class Report:
             return (f'<section class="card table" {anchor}><h2>{html.escape(item.title)}</h2>{note}'
                     f'<div class="tablewrap">{body}</div></section>')
         if item.kind == PLOTLY:
-            fig = item.plotly_figure()
+            fig = with_real_colors(item.plotly_figure())
             # The card sets the width and shows the title; keep the chart's own height.
             fig.update_layout(width=None, autosize=True, title=None, margin=dict(t=40))
             body = pio.to_html(
