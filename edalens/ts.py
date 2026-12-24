@@ -345,6 +345,12 @@ def prepare(
     ``variables``: numeric columns (None: the first one). ``freq``: "hourly",
     "daily", "weekly", "monthly", "quarterly", "yearly" or None (as recorded).
     ``agg``: "mean" or "sum" per period. ``smooth``: a rolling-mean window (0: none).
+
+    ``freq`` gives one value per period: hourly data with "weekly" becomes one mean (or
+    sum) per week. ``plot``, ``decompose``, ``anomalies``, ``forecast``, ``changepoints``
+    and ``trend`` use that series. ``profiles`` and ``heatmap_profiles`` always use the
+    original rows, so ``freq``, ``agg`` and ``smooth`` do not change them; ``calendar``
+    groups by day or hour itself and only takes ``agg`` (when ``freq`` is set).
     """
     raw, notes = index_by_date(data, date, dayfirst)
     return _derive(raw, notes, variables, freq, agg, smooth)
@@ -364,6 +370,19 @@ def _series(series, prepare_kwargs: dict) -> TimeSeries:
             )
         return series.with_options(**prepare_kwargs) if prepare_kwargs else series
     return prepare(series, **prepare_kwargs)
+
+
+def _note_raw(result: Result, s: TimeSeries) -> None:
+    """Say that the tool used the original rows when ``s`` was summarized or smoothed."""
+    unused = [f"freq={s.freq!r}"] if s.freq else []
+    unused += [f"smooth={s.smooth}"] if s.smooth else []
+    if unused:
+        result.note(
+            "info",
+            f"Uses the data as recorded: {' and '.join(unused)} from prepare "
+            f"{'do' if len(unused) > 1 else 'does'} not change this result.",
+            "raw_rows",
+        )
 
 
 def _variable(s: TimeSeries, variable: Optional[str]) -> str:
@@ -715,6 +734,7 @@ def profiles(
         spread=spread,
         spread_style=spread_style,
     )
+    _note_raw(result, s)
     if spread is not None:
         spread = _choice("spread", spread, ("minmax", "sd"))
     spread_style = _choice("spread_style", spread_style, ("lines", "band"))
@@ -961,6 +981,7 @@ def heatmap_profiles(
         if variable is not None
         else (names[0] if len(names) == 1 else None),
     )
+    _note_raw(result, s)
     matrices = {}
     for col in names:
         if profile == "yearly":

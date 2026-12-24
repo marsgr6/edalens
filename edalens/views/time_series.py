@@ -32,6 +32,8 @@ def _control_row():
 
 
 SINGLE_VARIABLE_SECTIONS = ("Calendar Heatmap",)
+# Sections drawn from the original rows: the frequency, aggregation and window do not apply.
+RAW_SECTIONS = ("Temporal Profiles", "Heatmap Profiles")
 MULTI_VARS_KEPT = "ts_multi_vars_kept"
 
 
@@ -375,26 +377,41 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
 
     selected_col = selected_vars[0]
 
+    # Greyed where they do nothing, so neither the page nor its code suggests they do.
+    raw_only = analysis_section in RAW_SECTIONS
+    calendar = analysis_section == "Calendar Heatmap"
+    not_used = f"{analysis_section} uses the data as recorded, so this does not apply."
     time_granularity = st.sidebar.selectbox(
         "Select summarization frequency",
         GRANULARITIES,
-        index=0
+        index=0,
+        disabled=raw_only,
+        help=not_used if raw_only else
+        "The calendar always groups by day or hour; choose any frequency to pick Mean or Sum." if calendar else
+        "One value per period: the mean or the sum of its rows. None: the data as recorded.",
     )
     aggregation_method = st.sidebar.selectbox(
         "Aggregation Method",
         ["Mean", "Sum"],
-        index=0
+        index=0,
+        disabled=raw_only,
     ) if time_granularity != "None" else "Raw"
-    window = st.sidebar.number_input("Rolling Window (set 0 for no smoothing)", min_value=0, max_value=60, value=0)
+    window = st.sidebar.number_input("Rolling Window (set 0 for no smoothing)", min_value=0, max_value=60, value=0,
+                                     disabled=raw_only or calendar)
 
+    options = {"freq": None if time_granularity == "None" else time_granularity,
+               "agg": aggregation_method.lower() if time_granularity != "None" else "mean", "smooth": window}
+    if raw_only or calendar:  # The calendar sets its own, below.
+        options = {"freq": None, "agg": "mean", "smooth": 0}
     try:
-        series = ts.prepare(df, variables=selected_vars, freq=None if time_granularity == "None" else time_granularity,
-                            agg=aggregation_method.lower() if time_granularity != "None" else "mean", smooth=window)
+        series = ts.prepare(df, variables=selected_vars, **options)
     except EDALensError as exc:
         st.error(str(exc))
         return
-    setup = _code_setup(selected_vars, None if time_granularity == "None" else time_granularity,
-                        aggregation_method.lower() if time_granularity != "None" else "mean", window)
+    setup = _code_setup(selected_vars, **options)
+    if raw_only:
+        st.sidebar.caption(f"{analysis_section} uses the data as recorded: the frequency, aggregation and "
+                           "rolling window do not apply.")
 
     # ====================== ANALYSIS SECTIONS ======================
 
@@ -505,6 +522,10 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             horizontal=True,
             help="Daily: full years visible. Hourly: detailed month grid with hours"
         )
+        if aggregation_method == "Sum":  # Summed per day or hour, whatever the sidebar's frequency.
+            options = {"freq": heatmap_type, "agg": "sum", "smooth": 0}
+            series = series.with_options(**options)
+            setup = _code_setup(selected_vars, **options)
         # Each type keeps its own choice; the first option is its default.
         first = "GitHub greens" if heatmap_type == "Daily" else "Viridis"
         colorscale = st.selectbox(

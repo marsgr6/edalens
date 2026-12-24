@@ -161,3 +161,19 @@ def test_heatmap_profiles_colour_map_is_in_the_code_and_kept(monkeypatch):
     go(app, "Trend Analysis")
     go(app, "Heatmap Profiles")
     assert control(app, "selectbox", "Colour map").value == "YlOrRd"
+
+
+def test_a_greyed_frequency_keeps_its_choice(monkeypatch):
+    app = ts_app(monkeypatch)
+    go(app, "Trend Analysis")
+
+    def frequency():
+        label = "Select summarization frequency"
+        return next(s for s in app.sidebar.selectbox if s.label == label)
+
+    frequency().set_value("Weekly")
+    app.run()
+    go(app, "Temporal Profiles")
+    assert frequency().disabled
+    go(app, "Trend Analysis")
+    assert frequency().value == "Weekly"
