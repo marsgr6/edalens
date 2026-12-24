@@ -1064,7 +1064,8 @@ def draw_scatter(data, x, y, hue, facet_col, facet_row, size, risk_it_all, numer
         shown = dict(shown)
         note = "# EDALens rescales the sizes to 10-50 (Min-Max Normalize)." \
             if isinstance(shown.get("size"), str) and enhance_size == "Min-Max Normalize" else None
-        show(result, codegen.simple("scatter_3d" if var_z else "scatter", note=note, **shown))
+        show(result, codegen.simple("scatter_3d" if var_z else "scatter",
+                                    prep=codegen.size_block(data, shown.get("size")), note=note, **shown))
     else:
         show(result)
     if "summary" in result.tables:

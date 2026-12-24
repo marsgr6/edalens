@@ -53,6 +53,7 @@ METRICS = {  # Shown name -> (column, lower is better)
     "BIC": ("BIC", True),
     "Chi-square p-value": ("χ² p-value", False),
 }
+SPIKE = 100  # Times the whole probability: see _spike.
 MIN_EXPECTED = 5  # Chi-square bins are merged until each expects at least this many values.
 
 
@@ -63,6 +64,7 @@ class Fit:
     params: dict
     discrete: bool
     metrics: dict = field(default_factory=dict)
+    spike: Optional[float] = None  # The value the fit's density has a spike on, if any (see _spike).
 
     def describe(self) -> str:
         return ", ".join(f"{k} = {v:.4g}" for k, v in self.params.items())
@@ -83,6 +85,25 @@ def _param_names(dist) -> list:
 def _histogram(x: np.ndarray, bins="auto") -> tuple[np.ndarray, np.ndarray]:
     density, edges = np.histogram(x, bins=bins, density=True)
     return density, edges
+
+
+def _spike(x: np.ndarray, frozen) -> Optional[float]:
+    """The value a fit has a spike on, or None.
+
+    Some shifted distributions (log-normal, gamma, Weibull...) can reach any likelihood by piling
+    an ever taller, narrower peak on a value repeated in the data, often 0. AIC and BIC then
+    rank that fit first, however badly it follows the rest of the data. A peak is a spike when
+    its density, kept up only as far as the nearest other value, would already hold many times
+    the whole probability.
+    """
+    distinct = np.unique(x)
+    if len(distinct) < 2:
+        return None
+    gaps = np.diff(distinct)
+    nearest = np.minimum(np.append(gaps, np.inf), np.insert(gaps, 0, np.inf))
+    held = frozen.logpdf(distinct) + np.log(nearest)
+    worst = int(np.argmax(held))
+    return float(distinct[worst]) if held[worst] > np.log(SPIKE) else None
 
 
 # -- Continuous ------------------------------------------------------------------------
@@ -115,14 +136,15 @@ def fit_continuous(values, names: Sequence[str], fix_loc_at_zero: bool = False) 
             problems.append(f"{name}: {exc}")
             continue
         k = len(params) - len(kwargs)
-        loglik = float(logpdf.sum())
+        spike = _spike(x, frozen)
+        loglik = float(logpdf.sum()) if spike is None else np.nan  # So AIC and BIC are empty too.
         ks = stats.kstest(x, frozen.cdf)
         fits.append(Fit(name, frozen, dict(zip(_param_names(dist), params)), False, {
             "KS D": float(ks.statistic), "KS p-value": float(ks.pvalue),
             "MSE": float(np.mean((frozen.pdf(centers) - density) ** 2)),
             "Log-likelihood": loglik, "AIC": 2 * k - 2 * loglik, "BIC": k * np.log(len(x)) - 2 * loglik,
             "Parameters": k,
-        }))
+        }, spike))
     return fits, problems
 
 

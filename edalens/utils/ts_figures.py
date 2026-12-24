@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 from typing import Sequence
 
 import numpy as np
@@ -300,3 +301,26 @@ def prophet_components_figure(prediction: pd.DataFrame, title: str) -> go.Figure
     fig.update_layout(height=800, title_text=title)
     return fig
 
+
+def hourly_calendar_figure(values: pd.Series, colorscale, title: str, cols: int = 4) -> go.Figure:
+    """Hour of day by day of month, a panel per month and a row per ``cols`` months, for any
+    number of years (plotly-calheatmap's hourly calendar stops at 17 rows)."""
+    months = list(values.groupby([values.index.year, values.index.month]))
+    names = [f"{calendar.month_abbr[month]} {year}" for (year, month), _ in months]
+    rows = -(-len(names) // cols)
+    height = 150 * rows + 120
+    fig = make_subplots(rows=rows, cols=cols, subplot_titles=names, horizontal_spacing=0.04,
+                        vertical_spacing=40 / height)
+    for i, ((year, month), part) in enumerate(months):
+        days = calendar.monthrange(year, month)[1]
+        cells = part.groupby([part.index.hour, part.index.day]).mean().unstack()
+        cells = cells.reindex(index=range(24), columns=range(1, days + 1))
+        place = dict(row=i // cols + 1, col=i % cols + 1)
+        fig.add_trace(go.Heatmap(x=list(cells.columns), y=list(cells.index), z=cells.to_numpy(), coloraxis="coloraxis",
+                                 xgap=1, ygap=1, hovertemplate="Day %{x}, Hour %{y}:00<br>%{z}<extra></extra>"), **place)
+        fig.update_xaxes(tickvals=[1, 10, 20, days], **place)
+        fig.update_yaxes(autorange="reversed", tickvals=[0, 6, 12, 18], ticktext=["0:00", "6:00", "12:00", "18:00"],
+                         showticklabels=i % cols == 0, **place)
+    # One colour scale for every month, so they can be compared.
+    fig.update_layout(title=title, height=height, coloraxis=dict(colorscale=colorscale))
+    return fig

@@ -57,7 +57,7 @@ edalens.show(df, module="timeseries")  # only one part of the app (see Modules b
 
 | Section (sidebar) | What you can do |
 |---|---|
-| **Home** | Upload a CSV or load one from GitHub · keep/drop columns · set numeric vs categorical types · rename columns · order category labels (A → Z, by frequency, calendar or by hand; plots start from it) · parse dates · filter rows · bin numbers · recode/merge labels · random subsample · melt (wide → long) · extract date features (Year, Month, Day, DayOfWeek, Hour) · optional undo history · download the processed CSV |
+| **Load data** | Upload a CSV or load one from GitHub · keep/drop columns · set numeric vs categorical types · rename columns · order category labels (A → Z, by frequency, calendar or by hand; plots start from it) · parse dates · filter rows · bin numbers · recode/merge labels · random subsample · melt (wide → long) · extract date features (Year, Month, Day, DayOfWeek, Hour) · optional undo history · download the processed CSV |
 | **Missing Data Imputation** | Per-column missing counts/percentages · drop rows with any NaN or mostly-empty columns · impute chosen columns: KNN (choose k), mean, median, zero or interpolation for numbers; most frequent value or a "Missing" label for text |
 | **Statistics** | Summary table (type, missing, unique, mean/median/SD, skew, outliers) and duplicate rows · group comparisons (t-test/ANOVA or Mann-Whitney/Kruskal-Wallis with effect sizes; chi-square with Cramér's V) · Pearson/Spearman/Kendall correlations with p-values and top pairs · outlier view (IQR or z-score) with an option to exclude the rows · post-hoc pairwise comparisons (Tukey, Games-Howell, Mann-Whitney/Holm) with CI forest plots and assumption checks (Shapiro-Wilk, Levene, QQ plots) · chi-square residual heatmap and Fisher's exact test · PCA (scree plot, biplot, loadings; PCs as new columns) · distribution fitting (continuous and discrete; KS, MSE, AIC, chi-square; PDF/PMF, CDF and QQ plots) with a probability calculator |
 | **Visualization** | 13 plot types: bars (counts with Y = None, or a numeric Y summed/averaged per category or per week/month/year of a date X, as values or percentages), boxes (box/violin), lineplot (mean/median/sum per X step or raw values, date X on a time axis, CI band), histogram, density 1 (1-D KDE), scatter in layers (points, 2-D histogram or contours, polynomial order 1–3 + CI and/or LOWESS fits, marginal rug/histogram/density/box/violin; or 3-D), catplot (strip/swarm), missingno-style plots, pairplot, corr / heatmap (correlations, observations × variables or Euclidean distances, or a numeric Y per category; rows and columns sorted into clusters with dendrograms, any colour scale), ridges, candlestick (OHLC per step, optional hidden weekend gaps), waterfall. Every chart downloads as PDF; the main ones show **Python code** that recreates them (also on the Statistics and Time Series pages). Large data is sampled for point-heavy plots. Shared X / Y / Color / Facet-col / Facet-row / Size mapping, custom category order, high-cardinality warnings |
@@ -72,8 +72,8 @@ See [docs/FEATURES.md](docs/FEATURES.md) for a full walkthrough.
 
 ## Quick start
 
-Requirements: **Python 3.10 or newer** (tested on 3.10, 3.12 and 3.13; the
-pinned lock files and CI use 3.10). Prophet and scikit-learn are fairly heavy;
+Requirements: **Python 3.10 or newer** (CI tests 3.10 to 3.13; the pinned
+lock files are for 3.10). Prophet and scikit-learn are fairly heavy;
 a virtual environment is strongly recommended.
 
 ```bash
@@ -341,7 +341,7 @@ every tool and its options.
 
 Example CSVs live in
 [marsgr6/r-scripts › data/viz_data](https://github.com/marsgr6/r-scripts/tree/master/data/viz_data).
-Paste a link into **Home → Load from GitHub**, for example:
+Paste a link into **Load data → Load from GitHub**, for example:
 
 - `Tips.csv` — bars, boxes, histograms, densities, scatter, catplot
 - `Penguins.csv` — missing data, clustered heatmaps, pairplot, scatter with fits
@@ -357,10 +357,10 @@ Paste a link into **Home → Load from GitHub**, for example:
 
 ## Typical workflow
 
-1. **Home** — load data, choose columns, fix variable types, optionally subsample / melt / derive date features. Check the preview after each step and download the result if you want to keep it.
+1. **Load data** — load data, choose columns, fix variable types, optionally subsample / melt / derive date features. Check the preview after each step and download the result if you want to keep it.
 2. **Missing Data Imputation** — drop or impute missing values (optional).
 3. **Visualization** — pick a plot type and map variables to X / Y / Color / Facets / Size.
-4. **Time Series** — load a dataset with a date column (this module has its *own* loader) and pick an analysis section.
+4. **Time Series** — load a dataset with a date column (it starts from the Load data dataset, or loads its own file) and pick an analysis section.
 
 The app recommends: *load → apply one operation → check preview → download → repeat.*
 
@@ -383,17 +383,19 @@ edalens/                  The pip package
     home.py               Data upload & preprocessing
     missing_data.py       Missing-value overview, drop / impute
     visualization.py      The Visualization page: controls that call edalens.viz
-    time_series.py        Time series module (~1.2k lines)
+    statistics.py         The Statistics page: controls that call edalens.stats
+    time_series.py        The Time Series page: controls that call edalens.ts
     report.py             Report page: saved charts, HTML/PDF export, published links
     about.py              In-app manual and examples
   utils/
     data_processing.py    Shared transformations, replay, and atomic undo/history updates
+    apicode.py            The Python code shown under charts and tables
     plot_utils.py         Streamlit-free figure builders (regression, numeric heatmap)
     export.py             PDF export of single charts, with paper/notebook/talk/poster contexts
     report.py             edalens.Report: saved charts as HTML dashboards, PDF and JSON
 my_viz_plotly.py          Thin wrapper for `streamlit run` and Azure; runs edalens.app
 notebooks/                Colab and test notebooks
-.github/workflows/        Validation (tests and package checks on every push and PR)
+.github/workflows/        Validation and tests on pull requests and main; publishing to PyPI
 requirements.txt
 ```
 
@@ -403,8 +405,8 @@ Architecture details (state flow, session keys, operation log): [docs/ARCHITECTU
 
 ## Deployment
 
-This repository does not deploy automatically; pushes only run the Validation
-workflow. To host the app (for example on Azure App Service), build the
+This repository does not deploy automatically; pushes only run the validation
+and test workflows. To host the app (for example on Azure App Service), build the
 allowlisted archive with `python scripts/build_deployment.py`
 (`dist/release.zip`: `my_viz_plotly.py`, the `edalens` package and hashed
 requirements) and set the start command on the host, typically:
@@ -435,34 +437,38 @@ A version can only be published once.
 
 ## Tech stack
 
-Streamlit · streamlit-option-menu · pandas · NumPy (1.26.4) · Plotly · SciPy ·
+Streamlit · streamlit-option-menu · pandas · NumPy · Plotly · SciPy ·
 scikit-learn (KNN imputation, Isolation Forest, trend fits) · statsmodels
-(decomposition, ACF/PACF) · Prophet (forecasting, changepoints) ·
-plotly-calheatmap · matplotlib (ACF/PACF and statsmodels decomposition).
+(decomposition, ACF/PACF, ETS and SARIMA) · Prophet (forecasting, changepoints) ·
+plotly-calheatmap · matplotlib (exporting matplotlib figures added to a report).
 
 ---
 
-## Known limitations & roadmap
+## Known limitations
 
-The main points (details and suggested fixes in
-[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md)):
+- **Size:** data is held in memory. Plots with one point per row draw a random sample of
+  50,000 rows by default (`max_rows=None` in the API draws them all), and distances
+  between observations use up to 1,000.
+- **Speed:** forecasts, changepoints and Prophet decompositions are fitted again when a
+  control changes; nothing is cached.
+- **Browser mode:** Prophet is replaced by a NumPy version of its model. Its results are
+  close to Prophet's, not identical.
+- **Input:** CSV files only, comma-separated and in UTF-8.
+- **Cleaning steps** (rename, filter, impute…) can be replayed inside the app and saved in
+  a session file, but the generated Python code starts from the processed CSV: it does not
+  repeat the cleaning.
 
-- Time Series uses a separate data loader; data prepared on Home is not reused there.
-- Prophet models are refit on every interaction (no caching), so forecasting/changepoints are slow.
-- Unpinned dependencies and deprecated pandas APIs (`fillna(method=...)`, `"H"/"M"/"Q"/"Y"` aliases).
-- Two duplicate legacy files remain at the root; they are excluded from the installed package.
+Older review notes are in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md); changes by version
+are in [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Citing EDALens
+
+See [CITATION.cff](CITATION.cff), or use **Cite this repository** on GitHub.
 
 ---
 
 ## Contributing
 
-Issues and PRs are welcome. With Python 3.10, install the validation dependencies
-and run the checks before submitting:
-
-```bash
-python -m pip install --require-hashes -r requirements-validation.lock
-python scripts/validate.py
-```
-
-See [docs/VALIDATION.md](docs/VALIDATION.md) for details. Also run the app locally
-and exercise the pages you touched with one of the sample datasets above.
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

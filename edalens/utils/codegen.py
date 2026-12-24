@@ -138,6 +138,19 @@ def histogram(x: str, hue: Optional[str], facet_col: Optional[str], facet_row: O
     return script(figure, "\n".join(notes) or None)
 
 
+def size_block(data, size: Optional[str]) -> Optional[str]:
+    """What EDALens does to a Size column that plotly express refuses: rows without a size are
+    left out and negative sizes made positive. None when the column needs neither."""
+    if not isinstance(size, str) or size not in data:
+        return None
+    lines = []
+    if data[size].isna().any():
+        lines.append(f"df = df.dropna(subset=[{size!r}])  # A point needs a size.")
+    if (data[size] < 0).any():
+        lines.append(f"df[{size!r}] = df[{size!r}].abs()")
+    return "\n".join(lines) or None
+
+
 def simple(function: str, prep: Optional[str] = None, note: Optional[str] = None, **kwargs) -> str:
     """Any single plotly express call, e.g. scatter, box, violin or strip."""
     kwargs.setdefault("color_discrete_sequence", True)

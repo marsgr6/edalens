@@ -473,6 +473,14 @@ def fit_distribution(
         raise _wrap(exc) from exc
     for problem in problems:
         result.note("warning", f"Not fitted — {problem}.", "not_fitted")
+    for fit in fits:
+        if fit.spike is not None:
+            result.note(
+                "warning",
+                f"{fit.name}: no AIC or BIC, because the fit puts a spike on one value ({fit.spike:g}). "
+                "Compare it by KS or MSE.",
+                "spike",
+            )
     result.values.update(values=values, discrete=discrete, label=label, fits=[])
     if not fits:
         result.note("info", "None of the distributions fits these values.", "no_fits")
