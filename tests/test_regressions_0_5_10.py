@@ -44,13 +44,22 @@ def test_unstandardized_pca_reports_real_correlations():
 
 # 2. Distribution fits with a spike on a repeated value
 def test_a_log_normal_with_a_spike_on_the_zeros_is_not_the_best_by_aic():
-    values = pd.Series([0.0] * 12 + list(np.random.default_rng(1).gamma(1.2, 12, 130).round()))
+    values = pd.Series(
+        [0.0] * 12 + list(np.random.default_rng(1).gamma(1.2, 12, 130).round())
+    )
     names = ["Normal", "Log-normal", "Exponential"]
-    result = eda.stats.fit_distribution(values, candidates=names, discrete=False, metric="aic")
+    result = eda.stats.fit_distribution(
+        values, candidates=names, discrete=False, metric="aic"
+    )
     table = result.table("ranking").set_index("Distribution")
     assert set(table.index) == set(names) and table.index[-1] == "Log-normal"
-    assert table.loc["Log-normal", ["AIC", "BIC"]].isna().all() and table["KS D"].notna().all()
-    assert any("Log-normal" in n.text and "one value (0)" in n.text for n in result.notes)
+    assert (
+        table.loc["Log-normal", ["AIC", "BIC"]].isna().all()
+        and table["KS D"].notna().all()
+    )
+    assert any(
+        "Log-normal" in n.text and "one value (0)" in n.text for n in result.notes
+    )
 
 
 def test_ordinary_fits_are_all_kept():
@@ -80,7 +89,15 @@ def test_prophet_gives_the_same_chart_twice_and_leaves_numpys_seed_alone(tool):
 @pytest.mark.parametrize("facet", [None, "sex"])
 def test_catplot_sizes_points_on_one_scale(kind, facet):
     frame = penguin_like()
-    fig = eda.viz.catplot(frame, x="species", y="mass", color="sex", size="bill", kind=kind, facet_col=facet).figure()
+    fig = eda.viz.catplot(
+        frame,
+        x="species",
+        y="mass",
+        color="sex",
+        size="bill",
+        kind=kind,
+        facet_col=facet,
+    ).figure()
     assert sum(len(t.x) for t in fig.data) == frame["bill"].notna().sum()
     assert len({t.marker.sizeref for t in fig.data}) == 1
     largest = max(np.max(t.marker.size) for t in fig.data)
@@ -90,7 +107,14 @@ def test_catplot_sizes_points_on_one_scale(kind, facet):
 
 @pytest.mark.parametrize("facet", [None, "sex"])
 def test_jittered_catplot_keeps_the_category_names(facet):
-    fig = eda.viz.catplot(penguin_like(), x="species", y="mass", size="bill", kind="swarm", facet_col=facet).figure()
+    fig = eda.viz.catplot(
+        penguin_like(),
+        x="species",
+        y="mass",
+        size="bill",
+        kind="swarm",
+        facet_col=facet,
+    ).figure()
     assert list(fig.layout.xaxis.ticktext) == ["A", "B", "C"]
     assert list(fig.layout.xaxis.tickvals) == [0, 1, 2]
 
@@ -135,7 +159,9 @@ def test_the_page_explains_a_series_too_short_for_the_section(monkeypatch, secti
     from streamlit.testing.v1 import AppTest
 
     monkeypatch.setenv("EDALENS_PROPHET", "lite")
-    monkeypatch.setattr(sys, "platform", "emscripten")  # The menu as a radio, which AppTest can use.
+    monkeypatch.setattr(
+        sys, "platform", "emscripten"
+    )  # The menu as a radio, which AppTest can use.
 
     def page():
         from edalens.views.time_series import time_series_analysis
@@ -173,8 +199,17 @@ def test_scatter_code_drops_rows_without_a_size(tmp_path, monkeypatch):
     frame.to_csv(tmp_path / "processed_dataset.csv", index=False)
     monkeypatch.chdir(tmp_path)
     for size in ("bill", "change"):  # Missing values; missing and negative values.
-        code = codegen.simple("scatter", prep=codegen.size_block(frame, size), x="mass", y="wing", size=size)
+        code = codegen.simple(
+            "scatter",
+            prep=codegen.size_block(frame, size),
+            x="mass",
+            y="wing",
+            size=size,
+        )
         space: dict = {}
         exec(code.replace("fig.show()", ""), space)
         assert len(space["fig"].data[0].x) == frame[size].notna().sum()
-    assert codegen.size_block(frame, "mass") is None and codegen.size_block(frame, None) is None
+    assert (
+        codegen.size_block(frame, "mass") is None
+        and codegen.size_block(frame, None) is None
+    )

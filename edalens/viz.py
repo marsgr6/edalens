@@ -1223,7 +1223,9 @@ def catplot(
     rng = np.random.default_rng(seed)
     faceted = col != "None" or row != "None"
     marker = dict(size=marker_size)
-    if sized:  # Like scatter: no point without a size, and one scale for the whole chart.
+    if (
+        sized
+    ):  # Like scatter: no point without a size, and one scale for the whole chart.
         plot_data = plot_data[plot_data[size_var].notna()]
         largest = plot_data[size_var].abs().max()
         marker = dict(
