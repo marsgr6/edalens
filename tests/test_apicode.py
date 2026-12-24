@@ -256,17 +256,24 @@ def test_time_series_code_reads_the_link_and_redraws_the_page(
     monkeypatch, tmp_path, section, several
 ):
     app = ts_app(monkeypatch)
+
+    def frequency():
+        label = "Select summarization frequency"
+        return next(s for s in app.sidebar.selectbox if s.label == label)
+
+    # Chosen in a section that uses it: it is greyed in those that do not.
+    app.sidebar.radio[0].set_value("Trend Analysis")
+    app.run()
+    frequency().set_value("Weekly")
+    app.run()
     app.sidebar.radio[0].set_value(section)
     app.run()
+    assert frequency().value == "Weekly"
     if several and section != "Calendar Heatmap":
         next(c for c in app.sidebar.checkbox if "multiple" in c.label).check()
         app.run()
         app.sidebar.multiselect[0].set_value(["load", "temp"])
         app.run()
-    next(
-        s for s in app.sidebar.selectbox if s.label == "Select summarization frequency"
-    ).set_value("Weekly")
-    app.run()
     assert not app.exception, app.exception[0].message
     codes = page_codes(app)
     assert codes
