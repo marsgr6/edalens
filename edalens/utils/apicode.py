@@ -10,6 +10,7 @@ rebuilt as one Python script (``edalens.utils.report.Report.to_python``).
 from __future__ import annotations
 
 import inspect
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -97,6 +98,23 @@ class ApiCode:
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> Optional["ApiCode"]:
         return cls(**data) if data else None
+
+
+def needed_setup(setup: list, current: dict) -> list:
+    """The ``setup`` lines a script still has to run, given ``current``: the line that last
+    set each variable (updated here). A line is left out only while its variable holds what
+    the line would give it, so the data is loaded once but a changed ``series`` is made again."""
+    needed = []
+    for line in setup:
+        name = line.split(" = ", 1)[0]
+        if current.get(name) == line:
+            continue
+        needed.append(line)
+        # What was made from the old value is out of date.
+        for other in [o for o, made in current.items() if re.search(rf"\b{re.escape(name)}\b", made.split(" = ", 1)[-1])]:
+            del current[other]
+        current[name] = line
+    return needed
 
 
 def result_code(result, pick: str = "figure", name: Optional[str] = None, first: str = "df",

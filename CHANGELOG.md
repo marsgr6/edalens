@@ -3,6 +3,14 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## 0.5.11 (2026-12-24)
+
+- **Results that change:** the report's Python script prepares a series again when another item
+  changed it. Before, a later item could be recomputed with the wrong summarization (for example
+  hourly instead of daily values) without a warning.
+- The missing-data matrix of a long table (over 5,000 rows) shows the share present in blocks of
+  rows. Before, it came out blank for tables of about 76,000 rows.
+
 ## 0.5.10 (2026-12-24)
 
 - Docs corrected against the code; added `CITATION.cff`, `CONTRIBUTING.md` and this file.

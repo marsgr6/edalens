@@ -213,3 +213,20 @@ def test_scatter_code_drops_rows_without_a_size(tmp_path, monkeypatch):
         codegen.size_block(frame, "mass") is None
         and codegen.size_block(frame, None) is None
     )
+
+
+# Found on a long hourly table, after 0.5.10
+def test_a_long_missing_data_matrix_is_drawn_in_blocks():
+    rows = 76_272  # Drawn row by row, browsers left this one blank.
+    frame = pd.DataFrame(
+        {"a": np.ones(rows), "b": np.ones(rows)},
+        index=pd.date_range("2008", periods=rows, freq="h"),
+    )
+    frame.iloc[:32, 1] = np.nan
+    fig = eda.viz.missing(frame).figure()
+    z = np.asarray(fig.data[0].z)
+    assert len(z) == 4767 and "each 16 rows" in fig.layout.title.text
+    assert z[:3, 1].tolist() == [0, 0, 1] and z[:, 0].min() == 1
+    assert pd.Timestamp(fig.data[0].y[1]) == frame.index[16]
+    small = eda.viz.missing(frame.head(5000)).figure()
+    assert len(small.data[0].z) == 5000 and "1 = Present" in small.layout.title.text
