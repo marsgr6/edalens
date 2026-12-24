@@ -1,0 +1,37 @@
+name: Tests
+
+# What users get: the package with the newest versions pip finds, on every supported
+# Python. The Validation workflow runs the locked Python 3.10 gates.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the package and the test tools
+        run: python -m pip install -e ".[pdf,widgets]" pytest pytest-cov PyYAML packaging tomli ruff==0.13.2
+      - name: Run the tests with coverage
+        run: python -m pytest --cov --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.13'
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 30

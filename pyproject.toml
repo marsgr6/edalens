@@ -76,3 +76,10 @@ select = ["E9", "F63", "F7", "F82"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra --strict-config --strict-markers"
+
+[tool.coverage.run]
+source = ["edalens"]
+branch = true
+
+[tool.coverage.report]
+skip_empty = true

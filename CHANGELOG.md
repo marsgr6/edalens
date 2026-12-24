@@ -1,0 +1,159 @@
+# Changelog
+
+Built from the version tags and the commit history. Dates are those of the tags. Until
+1.0, minor versions (0.x) may change the API.
+
+## Unreleased
+
+- Docs corrected against the code; added `CITATION.cff`, `CONTRIBUTING.md` and this file.
+- CI runs the tests on Python 3.10 to 3.13 and measures coverage.
+
+## 0.5.9 (2026-12-23)
+
+- Time Series code shows `freq` only where it is used; options that do nothing in a
+  section are greyed.
+- `ts.profiles` and `ts.heatmap_profiles` add a note when `prepare` options do not apply.
+
+## 0.5.8 (2026-12-23)
+
+- Colour maps for the daily calendar and for Heatmap Profiles, in the app and the API.
+- An unknown colour scale gives a clear error. The heatmap's menu name is `corr / heatmap`.
+
+## 0.5.7 (2026-12-19)
+
+- Python code under charts and tables on the Statistics and Time Series pages.
+- The report downloads as a Python script that rebuilds it.
+
+## 0.5.6 (2026-12-17)
+
+- The heatmap opens on the correlation matrix, and its menu name says so.
+
+## 0.5.5 (2026-12-17)
+
+- One heatmap for values, correlations, distances and categories, with dendrograms and a
+  colour scale choice. `viz.correlation` and `viz.clustermap` stay as shortcuts.
+
+## 0.5.4 (2026-12-17)
+
+- Density margins for scatter, and better-balanced margin panels.
+
+## 0.5.3 (2026-12-17)
+
+- Controls keep their choices across pages; chart code downloads as `.py`.
+- PDF export: titles, notes and legends no longer overlap.
+
+## 0.5.2 (2026-12-13)
+
+- Trend Analysis can remove seasonality before fitting (`ts.trend(seasonality=...)`).
+
+## 0.5.1 (2026-12-13)
+
+- Temporal Profiles: choice of spread and style. LOWESS trend.
+- Fixed: changepoints and the Prophet decomposition use each variable's own dates, with no
+  gap filling.
+- Series hidden in a legend stay hidden when a control changes.
+
+## 0.5.0 (2026-12-12)
+
+- Scatter in layers: points, densities, fits and margins. `density2d` and `regression`
+  become shortcuts for it.
+- Data loaded on the Time Series page is kept when visiting other pages.
+- Errors in the app show a short message instead of a traceback.
+
+## 0.4.2 (2026-12-08)
+
+- Fixed: browser mode did not ship the analysis modules, so three pages failed.
+- Fixed: PDF export of some subplot figures. Added `docs/EXAMPLES.md`.
+
+## 0.4.1 (2026-12-08)
+
+- `edalens[pdf]` installs a Plotly version that works with kaleido 1.x.
+
+## 0.4.0 (2026-12-06)
+
+- **The analysis API:** every analysis as a Python function in `edalens.viz`,
+  `edalens.stats` and `edalens.ts`, returning a `Result`. The app calls the same functions.
+- `edalens.tools` (registry) and `edalens.interact` (notebook controls).
+- Modules can open one plot family or one plot.
+
+## 0.3.4 (2026-12-06)
+
+- The app can open as one module: time series, visualization or statistics.
+
+## 0.3.3 (2026-12-06)
+
+- ±1 SD bands for every Time Series variable.
+
+## 0.3.2 (2026-12-06)
+
+- One "Show as" control (tabs, panels, one chart) across the Time Series sections.
+
+## 0.3.1 (2026-12-05)
+
+- Fixed: anomaly detection flagged the ends of trending series; trends now fit against
+  time, so gaps count.
+
+## 0.3.0 (2026-12-02)
+
+- Post-hoc comparisons, assumption checks, PCA, distribution fitting and a probability
+  calculator.
+
+## 0.2.2 (2026-11-26)
+
+- Time Series starts from the Load data dataset. Facet overlays, faceted regression, and
+  browser mode in its own tab.
+
+## 0.2.1 (2026-11-26)
+
+- A NumPy version of Prophet's model for browser mode. Row index options.
+
+## 0.2.0 (2026-11-25)
+
+- Statistics page, cleaning tools, session files, more imputation methods and Python code
+  under the main charts.
+
+## 0.1.10 (2026-11-25)
+
+- Lineplot aggregation and date axis; candlestick weekend gaps. Fixed a crash in
+  Changepoint Analysis with several variables.
+
+## 0.1.9 (2026-11-23)
+
+- Fixed the histogram's dodge, layer, stack and step modes.
+
+## 0.1.8 (2026-11-23)
+
+- Clearer bars: counts or an aggregated Y, percentages, error bars and date grouping.
+
+## 0.1.7 (2026-11-05)
+
+- Fixed: box plots with a colour follow the custom category order.
+
+## 0.1.6 (2026-11-05)
+
+- Fixed: plot mappings and category orders are kept across plot types.
+
+## 0.1.5 (2026-11-03)
+
+- Reports: saved charts as an HTML page, a PDF, a link or an `edalens.Report`.
+
+## 0.1.4 (2026-11-03)
+
+- Candlestick and waterfall plots, PDF export, and fixes for year-first dates.
+
+## 0.1.3 (2026-11-01)
+
+- ETS and SARIMA forecasts, with anomalies found on the residuals.
+
+## 0.1.2 (2026-11-01)
+
+- Fixed: Time Series in browser mode and with pandas 3.
+
+## 0.1.1 (2026-10-30)
+
+- Fixed: Load data selections follow new data.
+
+## 0.1.0 (2026-10-29)
+
+- First version on PyPI, as `edalens` (earlier name: EDAViz). Development started in April
+  2025 as a Streamlit app.

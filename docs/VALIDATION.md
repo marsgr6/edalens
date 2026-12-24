@@ -1,8 +1,8 @@
 # Development validation gates
 
-Application source and structure are unchanged. `pyproject.toml` declares the `edalens`
-distribution (flat layout, setuptools) and configures tools; there is no PyPI release
-workflow, and the gates below never upload anything.
+`pyproject.toml` declares the `edalens` distribution (flat layout, setuptools) and
+configures the tools. The gates below never upload anything; publishing is a separate
+workflow (`publish.yml`), started by pushing a version tag.
 
 ## Set up and run
 
@@ -57,17 +57,14 @@ Each subprocess has a five-minute limit; CI has a twenty-minute job limit.
 New tests in `tests/` are automatically collected. Add a reproducing regression
 test before fixing an application defect, then run the same validation command.
 
-## Existing lint debt
+## Lint baseline
 
-`scripts/lint-baseline.json` records one existing `F821` finding in
-`views/time_series.py`: the call to undefined `run_prophet_changeppoints`.
-Matching uses path, rule, message, source text, and occurrence count, not a broad
-file exclusion. New or duplicated findings fail. Once fixed, the stale baseline
-entry also fails and must be removed. Do not expand the baseline to hide regressions.
+`scripts/lint-baseline.json` lists accepted Ruff findings. It is empty, and any new
+finding fails. Do not add entries to hide regressions.
 
-The gate deliberately does not impose full formatting, full linting, or typing on
-legacy application code. Those require separate reviewed adoption work. Tests do
-not yet cover every page, statistical output, or known defect.
+The gate deliberately does not impose full formatting, full linting or typing on the app
+modules (`edalens/app.py`, `edalens/views`, `edalens/utils`). Tests do not cover every
+control combination; see the coverage report in the Tests workflow.
 
 ## Dependencies
 
@@ -86,11 +83,11 @@ python scripts/lock_dependencies.py
 For an intentional dependency refresh, use `--upgrade`. Then review both lock
 diffs, reinstall with `--require-hashes`, and run validation. `--check` never
 changes the committed locks. The universal locks contain platform/Python markers,
-but only Python 3.10 is currently validated; they do not claim broader support.
+but these gates run on Python 3.10 only.
 The published package (`pip install edalens`) declares unpinned dependencies and
-`requires-python >= 3.10`; before a release, also run the test suite in fresh
-Python 3.12 and 3.13 venvs where pip resolves the newest versions (pandas 3,
-numpy 2), since those are what Colab and new users get.
+`requires-python >= 3.10`. The Tests workflow (`tests.yml`) covers what users get: it
+installs the package with the newest versions pip finds on Python 3.10, 3.11, 3.12 and
+3.13, runs the test suite, and measures coverage (the 3.13 report is kept as an artifact).
 
 For application-only installation use:
 
@@ -113,7 +110,7 @@ deploy the `validated-app` archive it uploads (enforced by `tests/test_delivery.
 
 `scripts/build_deployment.py` includes only `my_viz_plotly.py`, the `edalens/`
 package sources, and runtime requirements under Azure's expected `requirements.txt`
-name. No environment, development tools, legacy root copies, or secrets are added.
+name. No environment, development tools or secrets are added.
 Archive ordering and timestamps are fixed. Extend this allowlist explicitly if
 the application later gains local runtime assets. The Azure startup configuration
 remains external to this repository.
@@ -128,8 +125,7 @@ baselines as security-relevant code; they can change what the gate enforces.
 
 Local commands are not an unbypassable security boundary. CI gates run after the
 files are pushed; remote rulesets are what prevent merging without a successful
-check. Nothing in this change publishes to PyPI or triggers an Azure deployment
-until the workflows are pushed/dispatched.
+check.
 
 ## Packaging limits
 
@@ -139,6 +135,5 @@ manually before any release: create a fresh Python 3.10 venv outside the checkou
 install `requirements-runtime.lock` with `--require-hashes`, install the wheel (and
 separately the sdist) with `--no-deps`, then run `pip check`, the `edalens` command
 (stop it with Ctrl+C), and `edalens.show()` / `.stop()` from Python.
-The wheel uses the generic top-level names `views` and `utils`; a `src/` layout
-with a single `edalens` import package would avoid collisions but is not done.
+The wheel contains only the `edalens` package.
 pyroma currently scores 8/10 (no author email by decision), exactly the threshold.

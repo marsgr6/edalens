@@ -1,5 +1,13 @@
 # Review: Bugs, Risks and Suggested Improvements
 
+> **Historical document.** This is a review of the code as it was in October 2026, before
+> the analysis API (0.4.0). File names, line numbers and many findings no longer apply.
+> Checked against 0.5.9: 2.2 and 5.1 are resolved, there are now tests and CI, and Time
+> Series uses the Load data dataset. Still open: 3.1 (models are fitted again on each
+> change), 4.1 and 4.2 (the Load data page fetches any `.csv` link, with no timeout) and
+> 4.4 (UTF-8 only). The other items have not been checked again. For the current limits,
+> see the README.
+
 Findings from a read-only review of the code (October 2026). Nothing was run or
 installed, so items marked **likely** come from reading the code and should be
 confirmed by reproducing them.

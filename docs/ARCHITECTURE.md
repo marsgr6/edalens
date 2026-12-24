@@ -1,30 +1,66 @@
 # Architecture
 
-EDALens is a single-process Streamlit app. There is no backend, database or API:
-all data lives in the user's Streamlit session (`st.session_state`) and is lost
-when the browser session ends.
+EDALens has two layers in one package:
 
-## Request flow
+- **The analysis API**: `edalens.viz`, `edalens.stats` and `edalens.ts`. Plain Python
+  functions that take data and options and return a `Result`. They do not import
+  Streamlit.
+- **The front-ends**: the Streamlit app (`edalens/app.py` and `edalens/views/`), run by a
+  local server or inside the browser, and the notebook controls (`edalens.interact`).
+  They collect the options, call the API and draw the `Result`.
 
-Streamlit re-runs the whole script on every widget interaction:
+```
+ Streamlit app (views/)      notebook controls (widgets.py)      your script or notebook
+          │                             │                                  │
+          └──────────────┬──────────────┴──────────────────────────────────┘
+                         ▼
+        edalens.viz   edalens.stats   edalens.ts        (options listed in tools.py)
+                         ▼
+        Result: figures, tables, values, notes          (result.py)
+                         ▼
+        charts · Python code · Report (HTML, PDF, JSON, .py)
+```
+
+So the app and a script run the same analysis code, and the app can write the call that
+recreates a result. There is no backend or database: the app's data lives in the
+Streamlit session (`st.session_state`) and is lost when the browser session ends, unless
+the user saves it to a session file.
+
+Exceptions: loading, cleaning and imputing data (`utils/data_processing.py`) are app
+features with no public API function. The app exports their result as a CSV, which the
+generated code reads.
+
+## The analysis API
+
+| Module | Functions |
+|---|---|
+| `viz.py` | `bars`, `boxes`, `catplot`, `histogram`, `density`, `ridges`, `scatter`, `pairplot`, `heatmap`, `lineplot`, `candlestick`, `waterfall`, `missing`; shortcuts `density2d` and `regression` (scatter), `correlation` and `clustermap` (heatmap) |
+| `stats.py` | `summary`, `compare`, `association`, `correlations`, `cramers_v`, `outliers`, `pca`, `fit_distribution`, `probability` |
+| `ts.py` | `prepare` (returns a `TimeSeries`), then `plot`, `decompose`, `anomalies`, `profiles`, `calendar`, `heatmap_profiles`, `forecast`, `changepoints`, `trend` |
+| `result.py` | `Result` (named figures, tables, values and notes; shows itself in a notebook, saves as HTML), `Note`, `EDALensError` |
+| `tools.py` | The registry: every function above with its options, choices and ranges. The notebook controls are built from it, and a test checks that it matches the functions' signatures |
+| `widgets.py` | `interact`: ipywidgets controls for any registered function |
+
+`import edalens` stays light: these modules load on first use.
+
+## The app's request flow
+
+Streamlit re-runs the whole script on every interaction:
 
 ```
 streamlit run edalens/app.py      (or the root my_viz_plotly.py wrapper)
         │
         ▼
-edalens.app.main()
-  ├─ st.set_page_config(layout="wide", page_title="EDALens App")
-  ├─ sidebar option_menu: Home | Missing Data Imputation | Visualization | Time Series | About
-  └─ lazy-import and call the selected view:
-        edalens.views.home.home()
-        edalens.views.missing_data.missing_data_imputation()
-        edalens.views.visualization.visualization()
-        edalens.views.time_series.time_series_analysis()
-        edalens.views.about.about()
+edalens.app.main()                 unexpected errors become a short message
+  ├─ current_module()              the whole app, or one module (EDALENS_MODULE, ?module=)
+  ├─ keep.start_run()              controls keep their choices across pages
+  ├─ sidebar menu: Load data | Missing Data Imputation | Statistics | Visualization
+  │                | Time Series | Report | About
+  └─ show_page(): imports the selected view and calls it
 ```
 
-Views are imported lazily inside the `if/elif` so that heavy libraries (Prophet,
-statsmodels) are only loaded when the Time Series page is opened.
+Views are imported when their page opens, so heavy libraries (Prophet, statsmodels) load
+only when needed.
 
 ## Local launcher
 
@@ -46,44 +82,58 @@ are not imported, and logs to a temporary file.
   and removes the log. An `atexit` hook stops servers left running. The CLI
   turns Ctrl+C, SIGTERM, SIGHUP, and SIGBREAK into the same shutdown.
 
-## Modules
+## Ways to run it
 
-| File | Lines | Responsibility |
-|---|---:|---|
-| `edalens/app.py` | 40 | Entry point and router (the root `my_viz_plotly.py` only calls it) |
-| `edalens/launcher.py` | 325 | Local launcher (CLI and `edalens.show()`); not imported by the app |
-| `edalens/views/home.py` | 257 | Load CSV (upload or GitHub URL), preprocessing operations, undo, preview, download |
-| `edalens/views/missing_data.py` | 78 | Missing-value table, drop rows, KNN/mode imputation |
-| `edalens/views/visualization.py` | 1597 | All general plots in one `visualization()` function with nested helpers |
-| `edalens/views/time_series.py` | 1219 | Time series loader and ten analysis sections in one function |
-| `edalens/views/about.py` | 256 | Static manual / marketing text |
-| `edalens/utils/data_processing.py` | 316 | Single implementation of every operation (`apply_operation`), replay (`apply_operations`), and atomic session updates (`run_operation`, `undo_last_operation`, `set_working_df`) |
-| `edalens/utils/plot_utils.py` | 379 | Streamlit-free figure builders: `regression_figure` (polynomial/LOWESS fits, marginal rug/histogram/box/violin) and `numeric_heatmap_figure` (per-column scaling, sorting/clustering), unit-tested in `tests/test_plot_utils.py` |
+| Entry point | How it runs |
+|---|---|
+| `edalens`, `edalens.show(df)` | `launcher.py`: a local server, in a browser tab |
+| `edalens.walk(df)` | `notebook.py`: the same server, in an iframe in the notebook |
+| `mode="browser"` | `browser.py`: no Python server; stlite (Streamlit on Pyodide) runs the app's files in the browser. Prophet cannot run there, so `utils/prophet_lite.py` replaces it |
+| `edalens.run_colab()` | `colab.py`: a server in Google Colab behind a localtunnel link |
+
+## Modules under the app
+
+| File | Responsibility |
+|---|---|
+| `app.py` | Entry point and page router |
+| `views/home.py` | Load data page: CSV upload or link, cleaning steps, undo, preview, download |
+| `views/missing_data.py` | Missing-value table, dropping and imputing |
+| `views/statistics.py` | Controls for `edalens.stats` |
+| `views/visualization.py` | Controls for `edalens.viz` |
+| `views/time_series.py` | Controls for `edalens.ts`, and its own optional data loader |
+| `views/report.py`, `views/session.py`, `views/about.py` | Report page, session panel, manual |
+| `utils/data_processing.py` | Every cleaning operation, replay, undo and atomic session updates |
+| `utils/apicode.py`, `utils/codegen.py` | The generated Python: EDALens calls, and Plotly Express code for some charts |
+| `utils/report.py` | `edalens.Report`: saved charts as HTML, PDF, JSON or a Python script |
+| `utils/session.py` | Session files (data, operations, plot settings, report) |
+| `utils/keep.py`, `utils/ui.py`, `utils/modules.py` | Kept controls, shared page helpers, module names |
+| `utils/plot_utils.py`, `utils/ts_figures.py`, `utils/stats_figures.py` | Figure builders |
+| `utils/stats.py`, `utils/pca.py`, `utils/fitting.py`, `utils/forecasting.py`, `utils/prophet_lite.py` | Computations |
+| `utils/categories.py`, `utils/export.py` | Category orders; PDF export |
+
+Except for `ui.py`, `keep.py` and the views, these modules do not import Streamlit.
 
 ## Session state
 
-### Shared by Home / Missing Data / Visualization
-
-| Key | Type | Meaning |
-|---|---|---|
-| `raw_df` | DataFrame | Data exactly as loaded |
-| `filtered_df` | DataFrame | Current working dataset used by all other pages |
-| `current_numeric_cols` | list[str] | Columns treated as numeric (recomputed from dtypes after each op) |
-| `current_categorical_cols` | list[str] | Columns treated as categorical (`object`/`category` dtypes) |
-| `operations` | list[dict] | Operation history; always recorded, so `filtered_df == apply_operations(raw_df, operations)` |
-| `enable_operation_tracking` | bool | Replay mode toggle; also shows Undo and the history |
-| `data_loaded` | bool | Whether a dataset is present |
-| `last_uploaded_file` | str | Filename / URL, used to detect a new upload |
-| `is_imputed` | bool | Derived from `operations` (an `impute` step is present) |
-| `viz_state` | dict | Remembered plot type and X/Y/Color/Facet/Size mapping |
-
-### Time Series only
-
 | Key | Meaning |
 |---|---|
-| `df` | Time-indexed DataFrame (date column parsed, sorted, set as index) |
+| `raw_df` | Data exactly as loaded |
+| `filtered_df` | Working dataset, used by Statistics and Visualization, and by Time Series unless a file is loaded there |
+| `data_version` | Counter raised when the working data changes, so controls and Time Series follow it |
+| `current_numeric_cols`, `current_categorical_cols` | Column roles, recomputed after each operation |
+| `operations` | Operation history, so `filtered_df == apply_operations(raw_df, operations)` |
+| `enable_operation_tracking` | Replay mode; also shows Undo and the history |
+| `category_orders` | The user's category orders, shared by every plot |
+| `viz_state` | Plot type and role mapping |
+| `df` | Time Series only: the data indexed by date |
 
-The Time Series page **does not** read `filtered_df`; it has its own loader.
+### Where Time Series gets its data
+
+The page starts from the Load data page's dataset when it has a date column: it detects
+the column and the day/month order, and follows later cleaning steps
+(`_use_loaded_data`). Its own Load Data section can read another file or link instead;
+that file then stays until another one is loaded. In the Time Series module there is no
+Load data page, so that section is the way in.
 
 ## Operation log and undo
 
@@ -114,13 +164,24 @@ Supported operation types:
 
 | `type` | Payload | Effect |
 |---|---|---|
-| `select_columns` | `columns` | Keep these columns in the frame's existing order; unknown or empty selection fails |
-| `cast_types` | `numeric_cols`, `categorical_cols` | Numeric: existing numeric dtypes (incl. nullable `Int64`) are kept, others use `pd.to_numeric(errors="coerce")`; datetime-like columns and columns with no numeric values fail. Categorical: values become text with missing values kept missing; `category` columns are kept |
-| `subsample` | `sample_pct` | Same rows as `df.sample(frac, random_state=42)`, kept in original row order with index labels; 100 % is a no-op |
-| `melt` | `id_vars` | Wide → long with `variable` / `value` columns and a new RangeIndex; needs at least one non-ID column |
-| `date_features` | `date_column`, `dayfirst` | Adds Year, Month, Day, DayOfWeek, Hour (`int64`, or `float64` when any date is missing); the date column becomes ISO text with unparseable values missing. Fails if nothing parses or a feature column already exists |
-| `remove_nan` | — | `dropna()` keeping index, order, and dtypes; fails if it would remove every row |
-| `impute` | — | See below |
+| `select_columns` | `columns` | Keep these columns in their existing order |
+| `rename_columns` | `mapping` | Rename; empty or repeated names fail |
+| `cast_types` | `numeric_cols`, `categorical_cols` | Numeric keeps existing numeric dtypes and coerces the rest; categorical becomes text with missing values kept |
+| `to_datetime` | `column`, `dayfirst` | Parse a date column |
+| `date_features` | `date_column`, `dayfirst` | Add Year, Month, Day, DayOfWeek and Hour |
+| `filter_rows` | `column`, `values` or a range | Keep matching rows |
+| `bin_numeric` | `column`, `bins`, `name` | Numbers into intervals |
+| `recode_values` | `column`, `mapping` | Replace or merge labels |
+| `category_order` | `column`, the order | Fix the order of a text column's labels |
+| `subsample` | `sample_pct` | A random sample (`random_state=42`) in the original row order |
+| `melt` | `id_vars` | Wide to long |
+| `set_index`, `reset_index` | `column` | Use a column as the row index, or move it back |
+| `drop_duplicates` | none | Remove repeated rows |
+| `remove_nan` | none | `dropna()`; fails if it would remove every row |
+| `drop_columns_missing` | `max_pct` | Drop columns with more missing values than this |
+| `impute` | method and columns | See below |
+| `remove_outliers` | `columns`, `method`, `threshold` | Drop rows flagged by IQR or z-score |
+| `pca_scores` | `columns` and options | Add PC1, PC2… as columns |
 
 **Imputation rules.** Numeric columns other than booleans are KNN features
 (`KNNImputer(n_neighbors=5)`); only columns with missing values are replaced.
@@ -133,40 +194,22 @@ Column order, index, and the dtypes of unchanged columns are preserved. Empty
 frames pass through unchanged.
 
 Add new operation types only to `_HANDLERS` in `edalens/utils/data_processing.py`, with
-tests for direct execution, replay, and source preservation.
+tests for direct execution, replay and source preservation.
 
-## Visualization page internals
+## From a result to code
 
-- `PLOT_TYPES` lists the 15 plot types; it shrinks to 7 when there are no numeric columns.
-- A row of seven selectors (plot type, X, Y, Color, Facet col, Facet row, Size) drives everything. Options depend on plot type; the sidebar “Risk It All” checkbox unlocks any column for any role.
-- `render_plot()` dispatches on `plot_type`. Most branches use `render_side_by_side(config_fn, plot_fn)` to show plot-specific settings in a left column and the chart on the right.
-- “missingno” plots (matrix, bars, heatmap, dendrogram) are re-implemented in Plotly/SciPy; the `missingno` package is not actually used.
-- `check_cardinality()` warns when a color/facet column has more than 50 unique values.
+A `Result` keeps the tool's name and every option (`params`). `apicode.result_code` turns
+them into a call, leaving out options equal to the function's defaults, with the lines
+that load the data first. `viz` functions carry their call in `values["code"]`. Items
+added to a report keep their code, so `Report.to_python()` can write one script that
+recomputes them.
 
-## Time Series page internals
-
-1. Sidebar menu picks one of ten sections. “Load Data” parses the chosen date
-   column, drops unparseable rows, sorts and sets it as the index, then stores
-   `st.session_state["df"]`.
-2. For every other section a shared preamble reads sidebar options (variable(s),
-   resample frequency, mean/sum, rolling window) and builds `df_summary`.
-3. Each section renders from `df` or `df_summary`:
-
-| Section | Technique |
-|---|---|
-| Time Series Visualization | Plotly lines, optional facets |
-| Decomposition & ACF/PACF | `seasonal_decompose` or Prophet components; statsmodels ACF/PACF (matplotlib) |
-| Anomaly Detection | `IsolationForest(contamination)` per variable |
-| Temporal Profiles | Group by hour/weekday/month/quarter/year, box or line |
-| Calendar Heatmap | `plotly_calheatmap` daily / hourly |
-| Heatmap Profiles | Pivot heatmaps (month×year, hour×weekday, …) |
-| Forecasting | Prophet with yearly/weekly/daily seasonality |
-| Changepoint Analysis | Prophet changepoints, auto (percentile) or fixed N |
-| Trend Analysis | Linear and degree-2 polynomial regression on the index |
+`tests/test_apicode.py` and `tests/test_codegen.py` run the generated code and compare it
+with what the app shows.
 
 ## Deployment
 
-`.github/workflows/validate.yml` runs the validation gates on every push and pull
-request; there are no deploy workflows. `scripts/build_deployment.py` builds the
-allowlisted `dist/release.zip` for hosting (e.g. Azure App Service), where the
-Streamlit start command is configured on the host.
+`.github/workflows/validate.yml` runs the validation gates on pull requests and on pushes
+to `main`; `tests.yml` runs the test suite on every supported Python version; and
+`publish.yml` publishes to PyPI from a version tag. No workflow deploys the app:
+`scripts/build_deployment.py` builds an allowlisted `dist/release.zip` for hosting it.

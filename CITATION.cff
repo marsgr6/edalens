@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use EDALens, please cite it as below."
+type: software
+title: "EDALens"
+abstract: "Interactive exploratory data analysis as a no-code app and a Python API: charts, statistics and time series, with Python code that recreates the results."
+authors:
+  # TODO before submission: affiliations and ORCID iDs, confirmed by each author.
+  - family-names: "González-Rodríguez"
+    given-names: "Mario"
+  - family-names: "Díaz-Bedoya"
+    given-names: "Daniel"
+  - family-names: "Clairand"
+    given-names: "Jean-Michel"
+version: 0.5.9
+date-released: "2026-12-23"
+# TODO: add the Zenodo DOI once the release is archived.
+license: GPL-3.0-or-later
+repository-code: "https://github.com/marsgr6/edalens"
+url: "https://pypi.org/project/edalens/"
+keywords:
+  - exploratory data analysis
+  - data visualization
+  - statistics
+  - time series
+  - reproducibility
