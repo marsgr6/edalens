@@ -256,32 +256,87 @@ def test_time_series_code_reads_the_link_and_redraws_the_page(
     monkeypatch, tmp_path, section, several
 ):
     app = ts_app(monkeypatch)
+
+    def frequency():
+        label = "Select summarization frequency"
+        return next(s for s in app.sidebar.selectbox if s.label == label)
+
+    # Chosen in a section that uses it: it is greyed in those that do not.
+    app.sidebar.radio[0].set_value("Trend Analysis")
+    app.run()
+    frequency().set_value("Weekly")
+    app.run()
     app.sidebar.radio[0].set_value(section)
     app.run()
+    assert frequency().value == "Weekly"
     if several and section != "Calendar Heatmap":
         next(c for c in app.sidebar.checkbox if "multiple" in c.label).check()
         app.run()
         app.sidebar.multiselect[0].set_value(["load", "temp"])
         app.run()
-    next(
-        s for s in app.sidebar.selectbox if s.label == "Select summarization frequency"
-    ).set_value("Weekly")
-    app.run()
     assert not app.exception, app.exception[0].message
     codes = page_codes(app)
     assert codes
     charts = page_charts(app)
+    # Sections drawn from the original rows leave the frequency out of their code.
+    uses_freq = section not in (
+        "Temporal Profiles",
+        "Calendar Heatmap",
+        "Heatmap Profiles",
+    )
     for code in codes:
-        assert (
-            f"pd.read_csv({URL!r})" in code
-            and "dayfirst=True" in code
-            and "freq='weekly'" in code
-        )
+        assert f"pd.read_csv({URL!r})" in code and "dayfirst=True" in code
+        assert ("freq='weekly'" in code) == uses_freq
+        assert ("freq" in code) == uses_freq
         namespace = run(code, tmp_path, urls={URL: daily()})
         if "table = " in code:
             assert len(namespace["table"])
         else:
             assert traces(namespace["_shown"][0]) in charts, code
+
+
+@pytest.mark.parametrize("kind", ["Daily", "Hourly"])
+def test_calendar_code_names_the_period_it_sums(monkeypatch, tmp_path, kind):
+    app = ts_app(monkeypatch)
+    app.sidebar.radio[0].set_value("Calendar Heatmap")
+    app.run()
+    next(r for r in app.radio if r.label == "Select heatmap type").set_value(kind)
+    for label, value in (
+        ("Select summarization frequency", "Weekly"),
+        ("Aggregation Method", "Sum"),
+    ):
+        next(s for s in app.sidebar.selectbox if s.label == label).set_value(value)
+        app.run()
+    assert not app.exception
+    (code,) = page_codes(app)
+    assert f"freq='{kind.lower()}'" in code and "agg='sum'" in code
+    namespace = run(code, tmp_path, urls={URL: daily()})
+    assert traces(namespace["_shown"][0]) in page_charts(app)
+
+
+def test_unused_options_are_greyed_and_keep_their_choice(monkeypatch):
+    app = ts_app(monkeypatch)
+
+    def frequency():
+        return next(
+            s
+            for s in app.sidebar.selectbox
+            if s.label == "Select summarization frequency"
+        )
+
+    app.sidebar.radio[0].set_value("Trend Analysis")
+    app.run()
+    frequency().set_value("Weekly")
+    app.run()
+    assert not frequency().disabled
+    app.sidebar.radio[0].set_value("Temporal Profiles")
+    app.run()
+    assert not app.exception
+    assert frequency().disabled and app.sidebar.number_input[0].disabled
+    assert any("do not apply" in c.value for c in app.sidebar.caption)
+    app.sidebar.radio[0].set_value("Trend Analysis")
+    app.run()
+    assert not frequency().disabled
 
 
 # -- Report as Python ------------------------------------------------------------------

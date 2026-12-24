@@ -323,6 +323,23 @@ eda.ts.forecast(s, method="sarima", horizon=24).figure().show()
 eda.ts.plot(rain, date="FECHA", variables="PM0141", freq="monthly", dayfirst=True)
 ```
 
+**What `freq` does.** It gives one value per period: `freq="weekly"` turns hourly
+data into one mean per week (`agg="sum"` for the sum), labelled with the week's
+last day. Leave it out to keep the data as recorded. Not every function uses it:
+
+| Functions | Data they use |
+|---|---|
+| `plot`, `decompose`, `anomalies`, `forecast`, `changepoints`, `trend` | The prepared series: `freq` and `agg` apply. In `forecast`, `freq` is also the step, so `horizon=12` with `freq="weekly"` is 12 weeks |
+| `profiles`, `heatmap_profiles` | The original rows: `freq`, `agg` and `smooth` of `prepare` change nothing (a note says so). Their own `agg` sets the statistic per hour, weekday, month… |
+| `calendar` | The original rows, grouped by day or hour (`kind`). For sums, set `freq` to match: `prepare(..., freq="daily", agg="sum")` |
+
+So a monthly profile needs no `freq`; `unit="month"` does the grouping:
+
+```python
+s = eda.ts.prepare(rain, date="FECHA", variables="PM0141", dayfirst=True)
+eda.ts.profiles(s, unit="month", kind="line").figure().show()   # January to December, all years together
+```
+
 Also available: `profiles` (by hour, weekday, month…), `calendar` (calendar
 heatmap), `heatmap_profiles` and `changepoints`. `forecast` also offers
 `method="prophet"`.

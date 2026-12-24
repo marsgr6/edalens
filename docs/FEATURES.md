@@ -123,7 +123,9 @@ charts and main tables: the `eda.stats` or `eda.ts` call with the options set on
 the page (only those that differ from the defaults), with a `.py` download. Time
 Series code first loads the data as the page did (the processed CSV, the uploaded
 file's name, or the GitHub link) and prepares the series with `eda.ts.prepare`
-(date column, day/month order, frequency, aggregation, smoothing).
+(date column, day/month order, frequency, aggregation, smoothing). Temporal Profiles
+and Heatmap Profiles use the original rows, so those sidebar options are greyed there
+and left out of the code.
 
 Catplot and pairplot draw a random sample of 50,000 rows when the data is
 larger, so the browser stays responsive, and scatter draws that many points (its

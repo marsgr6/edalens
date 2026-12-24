@@ -638,3 +638,15 @@ def test_heatmaps_refuse_an_unknown_colour_map(tool, options):
     s = ts.prepare(three_series(), variables="a")
     with pytest.raises(EDALensError, match="Unknown colorscale"):
         getattr(ts, tool)(s, colorscale="nope", **options)
+
+
+@pytest.mark.parametrize("tool", ["profiles", "heatmap_profiles"])
+def test_profiles_use_the_original_rows_and_say_so(tool):
+    draw = getattr(ts, tool)
+    plain = ts.prepare(three_series(), variables="a")
+    weekly = ts.prepare(three_series(), variables="a", freq="weekly", smooth=3)
+    table = list(draw(plain).tables)[0]
+    pd.testing.assert_frame_equal(draw(plain).table(table), draw(weekly).table(table))
+    assert not [n for n in draw(plain).notes if n.code == "raw_rows"]
+    (note,) = [n for n in draw(weekly).notes if n.code == "raw_rows"]
+    assert "freq='weekly' and smooth=3" in note.text
