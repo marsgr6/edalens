@@ -601,7 +601,8 @@ def numeric_heatmap_figure(
         title += f" ({scaling} per variable)"
     fig.update_layout(
         title=title, width=800, height=int(np.clip(n_rows * 22 + 200, 450, 1400)),
-        xaxis=dict(title=x_title, type="category"),
+        # The labels' length is the data's: automargin keeps the axis title clear of them.
+        xaxis=dict(title=x_title, type="category", automargin=True),
         yaxis=dict(title=y_title, type="category", autorange="reversed", tickfont=dict(size=10)),
         margin=dict(l=50, r=50, t=100, b=50),
     )

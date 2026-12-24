@@ -43,6 +43,8 @@ SEASON_BY_FREQ = {
 # this it falls back to a non-seasonal ARIMA.
 MAX_SARIMA_SEASON = 12
 ANOMALY_COLOR = "#d62728"
+OBSERVED_COLOR = "#636efa"
+FORECAST_COLOR = "#ff7f0e"
 
 
 # A frequency is accepted for gappy data when the dates fill this share of its grid.
@@ -254,7 +256,8 @@ def forecast_figure(
     fig = go.Figure()
     fig.add_trace(
         go.Scatter(
-            x=history.index, y=history["observed"], name="Observed", mode="lines"
+            x=history.index, y=history["observed"], name="Observed", mode="lines",
+            line=dict(color=OBSERVED_COLOR),
         )
     )
     fig.add_trace(
@@ -263,7 +266,7 @@ def forecast_figure(
             y=history["fitted"],
             name="Fitted",
             mode="lines",
-            line=dict(dash="dot", width=1),
+            line=dict(color="#222222", dash="dot", width=1),
             opacity=0.8,
         )
     )
@@ -279,7 +282,8 @@ def forecast_figure(
         )
     )
     fig.add_trace(
-        go.Scatter(x=future.index, y=future["forecast"], name="Forecast", mode="lines")
+        go.Scatter(x=future.index, y=future["forecast"], name="Forecast", mode="lines",
+                   line=dict(color=FORECAST_COLOR))
     )
     if anomalies is not None and anomalies.any():
         points = history.loc[anomalies[anomalies].index]
