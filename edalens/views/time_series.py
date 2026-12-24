@@ -6,10 +6,11 @@ import streamlit as st
 
 from edalens import ts
 from edalens.result import EDALensError
+from edalens.utils import keep
 from edalens.utils.data_processing import date_columns, guess_dayfirst
 from edalens.utils.prophet_lite import prophet_class
 from edalens.utils.apicode import LOAD_PROCESSED, call, result_code
-from edalens.utils.ui import code_expander, plotly_chart, show_notes, sidebar_menu, start_charts
+from edalens.utils.ui import code_expander, plotly_chart, reset_buttons, show_notes, sidebar_menu, start_charts
 
 # Real Prophet where installed; in browser mode (Stan cannot run in WebAssembly) a numpy
 # model with Prophet's trend, changepoints and seasonality. The tools pick it when they run.
@@ -35,6 +36,7 @@ SINGLE_VARIABLE_SECTIONS = ("Calendar Heatmap",)
 # Sections drawn from the original rows: the frequency, aggregation and window do not apply.
 RAW_SECTIONS = ("Temporal Profiles", "Heatmap Profiles")
 MULTI_VARS_KEPT = "ts_multi_vars_kept"
+SINGLE_FROM = "ts_single_from"  # The chosen variables the single-variable dropdown started from.
 
 
 def _beside_options(row):
@@ -60,13 +62,14 @@ def _layout_choice(variables, extra=None):
     # click); a section without the control drops their state, so restore it from the saved choice.
     st.session_state.setdefault("ts_show_as", saved)
     st.session_state.setdefault("ts_same_y", saved_y)
-    row = _control_row()
-    layout = row.radio("Show as", LAYOUTS, horizontal=True, key="ts_show_as",
-                       help="Tabs: one full-size chart per variable. One panel per variable: stacked, sharing "
-                            "the date axis. One chart: all series together, easy to compare.")
-    slot = _beside_options(row)
-    same_y = slot.checkbox("Same Y-axis", key="ts_same_y", disabled=layout != LAYOUTS[1],
-                           help="Panels on one scale, to compare levels; off: each panel fits its series.")
+    with keep.scope("ts"):
+        row = _control_row()
+        layout = row.radio("Show as", LAYOUTS, horizontal=True, key="ts_show_as",
+                           help="Tabs: one full-size chart per variable. One panel per variable: stacked, sharing "
+                                "the date axis. One chart: all series together, easy to compare.")
+        slot = _beside_options(row)
+        same_y = slot.checkbox("Same Y-axis", key="ts_same_y", disabled=layout != LAYOUTS[1],
+                               help="Panels on one scale, to compare levels; off: each panel fits its series.")
     st.session_state[LAYOUT_SAVED] = (layout, same_y)
     result = (layout, same_y and layout == LAYOUTS[1])
     return result + (extra(slot),) if extra else result
@@ -347,6 +350,7 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
     df = st.session_state['df']
 
     st.sidebar.header("Options")
+    keep.set_scope("ts")  # Shared by every section, up to the section's own controls.
 
     numerical_cols = ts.numeric_columns(df)
 
@@ -372,8 +376,13 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             st.error("Select at least one variable")
             st.stop()
     else:
-        if use_multi and kept:  # A single-variable page: the first of the chosen variables.
+        if not use_multi:
+            st.session_state.pop(SINGLE_FROM, None)
+        elif kept and (st.session_state.get(SINGLE_FROM) != kept or "ts_variable" not in st.session_state):
+            # A single-variable page starts on the first of the chosen variables. Only once per
+            # choice: setting it on every run would undo what is picked in the dropdown.
             st.session_state["ts_variable"] = kept[0]
+            st.session_state[SINGLE_FROM] = kept
         selected_col = st.sidebar.selectbox("Select a variable to analyze", numerical_cols, key="ts_variable")
         selected_vars = [selected_col]
 
@@ -400,6 +409,12 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
     ) if time_granularity != "None" else "Raw"
     window = st.sidebar.number_input("Rolling Window (set 0 for no smoothing)", min_value=0, max_value=60, value=0,
                                      disabled=raw_only or calendar)
+
+    keep.set_scope(f"ts:{analysis_section}")
+    reset_buttons(f"ts:{analysis_section}", "ts",
+                  "The controls every section shares: the variables, frequency, aggregation, rolling window, "
+                  "Show as and Same Y-axis. Changes the other sections too.",
+                  on_shared=lambda: keep.reset("ts", MULTI_VARS_KEPT, SINGLE_FROM, LAYOUT_SAVED))
 
     options = {"freq": None if time_granularity == "None" else time_granularity,
                "agg": aggregation_method.lower() if time_granularity != "None" else "mean", "smooth": window}

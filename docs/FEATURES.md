@@ -7,6 +7,12 @@ Every control keeps its choice while you are on another page: going to the Repor
 other page) and back finds the variables, sections and options as you left them. A choice
 that no longer fits (a column the newly loaded data does not have) goes back to its default.
 
+To start over, use the sidebar's **↺ Reset this plot**: the options of the plot (or Statistics or
+Time Series section) shown go back to their defaults, and every other plot keeps its own. **↺ Reset
+shared controls** does it for the controls the page's plots have in common: X, Y, Color, facets, Size
+and custom orders on Visualization; the variables, frequency, aggregation, rolling window and layout on
+Time Series. Neither changes the data or the report.
+
 ## 1. Home — load and prepare data
 
 **Loading**

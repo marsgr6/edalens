@@ -67,6 +67,31 @@ def test_the_chosen_variables_stay_as_chosen_not_all_of_them(monkeypatch):
     assert app.multiselect(key="trend_seasonality").value == ["Day of week"]
 
 
+def test_the_variable_of_a_single_variable_page_can_be_changed(monkeypatch):
+    app = ts_app(monkeypatch)
+    go(app, "Trend Analysis")
+    next(c for c in app.sidebar.checkbox if c.label.startswith("🔢")).check()
+    app.run()
+    app.sidebar.multiselect(key="multi_var_select").set_value(["a", "b", "c"])
+    app.run()
+    go(app, "Calendar Heatmap")
+    assert app.sidebar.selectbox(key="ts_variable").value == "a"
+    app.sidebar.selectbox(key="ts_variable").set_value("b")
+    app.run()
+    assert app.sidebar.selectbox(key="ts_variable").value == "b"
+    app.run()  # Another control changes: the pick stays.
+    assert app.sidebar.selectbox(key="ts_variable").value == "b"
+    go(app, "Trend Analysis")
+    assert app.sidebar.multiselect(key="multi_var_select").value == ["a", "b", "c"]
+    go(app, "Calendar Heatmap")
+    assert app.sidebar.selectbox(key="ts_variable").value == "b"
+    go(app, "Trend Analysis")
+    app.sidebar.multiselect(key="multi_var_select").set_value(["c", "a"])
+    app.run()
+    go(app, "Calendar Heatmap")  # Other variables chosen: start from the first of them.
+    assert app.sidebar.selectbox(key="ts_variable").value == "c"
+
+
 def test_a_kept_choice_that_no_longer_fits_falls_back_to_the_default(monkeypatch):
     app = ts_app(monkeypatch)
     go(app, "Time Series Visualization")
