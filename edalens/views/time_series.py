@@ -194,6 +194,8 @@ def _show(result, each=None, together=None, setup=None):
     goes under a variable's own chart; ``together()`` what goes under a chart of them all.
     ``setup``: the code that prepares the series, for each chart's Python code."""
     figures = result.figures
+    if not figures:  # Nothing could be fitted: the tool's notes say why.
+        return
     if len(figures) == 1:
         name, fig = next(iter(figures.items()))
         plotly_chart(fig, api=_api(result, name, setup))

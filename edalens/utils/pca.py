@@ -26,14 +26,19 @@ class PCAResult:
     eigenvalues: np.ndarray
     explained: np.ndarray  # Share of the total variance per PC.
     standardized: bool
+    spread: pd.Series  # Each variable's SD in the analysed (standardized or centred) data.
 
     @property
     def cumulative(self) -> np.ndarray:
         return np.cumsum(self.explained)
 
     def correlations(self) -> pd.DataFrame:
-        """Correlation of each variable with each PC (the loadings scaled by sqrt(eigenvalue));
-        for standardized data, their squares add up to 1 across PCs."""
+        """Correlation of each variable with each PC: the loadings scaled by sqrt(eigenvalue),
+        over the variable's SD. Their squares add up to 1 across PCs."""
+        return self.scaled_loadings().div(self.spread, axis=0)
+
+    def scaled_loadings(self) -> pd.DataFrame:
+        """The loadings scaled by sqrt(eigenvalue), in the variables' units (the biplot's arrows)."""
         return self.loadings * np.sqrt(self.eigenvalues)
 
     def variance_table(self) -> pd.DataFrame:
@@ -73,6 +78,7 @@ def pca(frame: pd.DataFrame, columns: Sequence[str], standardize: bool = True) -
         eigenvalues=eigenvalues,
         explained=eigenvalues / eigenvalues.sum(),
         standardized=standardize,
+        spread=pd.Series(1.0, index=columns) if standardize else spread,
     )
 
 
@@ -121,9 +127,9 @@ def biplot_figure(
             fig.add_trace(go.Scatter(x=scores[x], y=scores[y], mode="markers", name="Rows",
                                      marker=dict(size=6, opacity=0.6, color=PALETTE[2])))
     if show_arrows:
-        corr = result.correlations()
+        scaled = result.scaled_loadings()
         reach = float(np.nanmax(np.abs(scores[[x, y]].to_numpy()))) if show_points else 1.0
-        arrows = corr[[x, y]] / max(float(np.sqrt((corr[[x, y]] ** 2).sum(axis=1)).max()), 1e-12) * 0.9 * reach
+        arrows = scaled[[x, y]] / max(float(np.sqrt((scaled[[x, y]] ** 2).sum(axis=1)).max()), 1e-12) * 0.9 * reach
         for variable, (ax, ay) in arrows.iterrows():
             fig.add_annotation(x=ax, y=ay, ax=0, ay=0, xref="x", yref="y", axref="x", ayref="y", showarrow=True,
                                arrowhead=2, arrowsize=1, arrowwidth=1.5, arrowcolor="#444")

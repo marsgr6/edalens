@@ -200,7 +200,7 @@ def _prophet_forecast(series: pd.Series, horizon: int, ci_level: float) -> pd.Da
     """Prophet in the same frame layout as ``fit_forecast`` (fitted = in-sample yhat)."""
     import logging
 
-    from edalens.utils.prophet_lite import prophet_class
+    from edalens.utils.prophet_lite import prophet_class, repeatable_predict
 
     Prophet, _ = prophet_class()
     logging.getLogger("cmdstanpy").setLevel(logging.WARNING)
@@ -211,7 +211,7 @@ def _prophet_forecast(series: pd.Series, horizon: int, ci_level: float) -> pd.Da
         model.fit(history)
         freq = series.index.freq or pd.infer_freq(series.index) or "D"
         future = model.make_future_dataframe(periods=horizon, freq=freq)
-        prediction = model.predict(future).set_index("ds")
+        prediction = repeatable_predict(model, future).set_index("ds")
     except Exception as exc:  # Stan and pandas errors alike.
         raise ForecastError(f"Prophet could not be fitted to this series ({exc}).") from exc
     past = prediction.iloc[: len(history)]

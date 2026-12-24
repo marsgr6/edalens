@@ -1172,7 +1172,8 @@ def catplot(
     strict=True,
 ) -> Result:
     """Every row as a point per category of ``x``: "strip" (Plotly's jitter) or "swarm"
-    (wider jitter); ``size`` scales the points by a numeric column."""
+    (wider jitter); ``size`` scales the points by a numeric column, leaving out rows without a
+    value in it."""
     params = dict(
         x=x,
         y=y,
@@ -1220,8 +1221,28 @@ def catplot(
         plot_data = plot_data[plot_data[v_name].notna()]
     sized = size_var != "None" and pd.api.types.is_numeric_dtype(plot_data[size_var])
     rng = np.random.default_rng(seed)
+    faceted = col != "None" or row != "None"
+    marker = dict(size=marker_size)
+    if sized:  # Like scatter: no point without a size, and one scale for the whole chart.
+        plot_data = plot_data[plot_data[size_var].notna()]
+        largest = plot_data[size_var].abs().max()
+        marker = dict(
+            sizemode="area",
+            sizeref=2.0 * largest / 15.0**2 if largest > 0 else 1,
+            sizemin=4,
+        )
+    # Sized points are drawn as a scatter: Plotly's strip takes a single size.
+    jittered = kind == "swarm" or (sized and not faceted)
+    ticks = None
+    if jittered:
+        places = plot_data[var_x]
+        if not pd.api.types.is_numeric_dtype(places):
+            # From the whole data, so a panel without a category keeps the others in place.
+            ticks = levels(places)
+            places = places.map({v: i for i, v in enumerate(ticks)}).astype(float)
+        plot_data = plot_data.assign(_place=jittered_values(places, 0.3, rng))
 
-    if col != "None" or row != "None":
+    if faceted or sized:
         col_vals = levels(plot_data[col]) if col != "None" else [None]
         row_vals = levels(plot_data[row]) if row != "None" else [None]
         n_cols, n_rows = max(len(col_vals), 1), max(len(row_vals), 1)
@@ -1267,39 +1288,32 @@ def catplot(
                     if subset.empty:
                         continue
                     scatter = go.Scatter(
-                        x=subset[var_x],
+                        x=subset["_place"] if jittered else subset[var_x],
                         y=subset[var_y],
                         mode="markers",
                         name=str(hue_val) if hue_val else "Points",
                         marker=dict(
+                            marker,
                             color=color_map[hue_val],
-                            size=subset[size_var] if sized else marker_size,
-                            sizemode="diameter",
-                            sizeref=2.0 * subset[size_var].max() / (15.0**2)
-                            if sized
-                            else None,
-                            sizemin=4 if sized else None,
+                            size=subset[size_var].abs() if sized else marker_size,
                         ),
                         showlegend=(row_idx == 1 and col_idx == 1),
                         legendgroup=str(hue_val) if hue_val else None,
                     )
-                    if kind == "swarm":
-                        scatter.update(
-                            marker=dict(
-                                sizeref=2.0 * subset[size_var].max() / (15.0**2)
-                                if size_var != "None"
-                                else None
-                            )
-                        )
-                        scatter.update(x=jittered_values(subset[var_x], 0.3, rng))
                     fig.add_trace(scatter, row=row_idx, col=col_idx)
         fig.update_layout(
             width=800,
-            height=400 * n_rows,
-            title="Catplot with Faceting",
-            showlegend=True,
+            height=400 * n_rows if faceted else 600,
+            title="Catplot with Faceting" if faceted else None,
+            showlegend=faceted or hue != "None",
             legend_title=hue if hue != "None" else None,
         )
+        if ticks is not None:
+            fig.update_xaxes(
+                tickvals=list(range(len(ticks))), ticktext=[str(t) for t in ticks]
+            )
+        if not faceted:
+            fig.update_layout(xaxis_title=var_x, yaxis_title=var_y)
     else:
         fig = px.strip(
             plot_data,
@@ -1311,18 +1325,7 @@ def catplot(
             width=800,
             height=600,
         )
-        if sized:
-            sizes = plot_data[size_var]
-            fig.update_traces(
-                marker=dict(
-                    size=sizes,
-                    sizemode="diameter",
-                    sizeref=2.0 * max(sizes) / (15.0**2),
-                    sizemin=4,
-                )
-            )
-        else:
-            fig.update_traces(marker=dict(size=marker_size))
+        fig.update_traces(marker=marker)
         if kind == "swarm":
             fig.update_traces(jitter=0.3)
     result.figures["chart"] = fig
@@ -2770,11 +2773,9 @@ def _missingness_order(data, what):
         raise EDALensError(f"Not enough variables with missing data to plot a {what}.")
     corr_matrix = mapped_data.corr()
     corr_matrix = (corr_matrix + corr_matrix.T) / 2
-    distance_matrix = 1 - corr_matrix
-    np.fill_diagonal(distance_matrix.values, 0)
-    linkage_matrix = linkage_(
-        squareform(distance_matrix.values, checks=False), method="ward"
-    )
+    distances = np.array(1 - corr_matrix)  # A copy: pandas 3 arrays are read-only.
+    np.fill_diagonal(distances, 0)
+    linkage_matrix = linkage_(squareform(distances, checks=False), method="ward")
     ordered_columns = corr_matrix.columns[leaves_list(linkage_matrix)]
     return (
         mapped_data,
@@ -2842,8 +2843,7 @@ def missing(data, *, kind="matrix", hide_complete=False) -> Result:
         )
     elif kind == "heatmap":
         _, _, _, sorted_corr = _missingness_order(data, "heatmap")
-        masked = sorted_corr.copy()
-        masked.values[np.triu_indices_from(masked, 1)] = np.nan
+        masked = sorted_corr.mask(np.triu(np.ones(sorted_corr.shape, dtype=bool), 1))
         title = "Lower Triangular Missingness Correlation Clustermap"
         fig = px.imshow(
             masked,

@@ -24,6 +24,7 @@ regressors and MCMC. Results are close to Prophet's but not identical.
 
 from __future__ import annotations
 
+import threading
 from typing import Optional
 
 import numpy as np
@@ -66,6 +67,24 @@ def _days(ds: pd.Series) -> np.ndarray:
 def _fourier(days: np.ndarray, period: float, order: int) -> np.ndarray:
     x = 2 * np.pi * np.outer(days, np.arange(1, order + 1)) / period
     return np.column_stack([f(x[:, i]) for i in range(order) for f in (np.sin, np.cos)])
+
+
+_SEED_LOCK = threading.Lock()
+
+
+def repeatable_predict(model, frame: pd.DataFrame, seed: int = 0) -> pd.DataFrame:
+    """``model.predict(frame)`` with the same simulated bands every time.
+
+    Prophet draws them from numpy's global generator: it is seeded for the call and then
+    put back as it was, so the caller's own random numbers do not change.
+    """
+    with _SEED_LOCK:
+        state = np.random.get_state()
+        np.random.seed(seed)
+        try:
+            return model.predict(frame)
+        finally:
+            np.random.set_state(state)
 
 
 class LiteProphet:

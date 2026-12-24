@@ -30,7 +30,7 @@ from edalens.utils import forecasting
 from edalens.utils import ts_figures as figs
 from edalens.utils.data_processing import date_columns, guess_dayfirst, parse_dates
 from edalens.utils.prophet_lite import LABEL as PROPHET_LITE_LABEL
-from edalens.utils.prophet_lite import prophet_class
+from edalens.utils.prophet_lite import prophet_class, repeatable_predict
 
 __all__ = [
     "TimeSeries",
@@ -307,6 +307,8 @@ def _derive(raw: pd.DataFrame, notes, variables, freq, agg, smooth) -> TimeSerie
     smooth = int(smooth or 0)
     if smooth < 0:
         raise EDALensError("smooth (the rolling window) must be 0 or more.")
+    if smooth == 1:  # The mean of one point is the point.
+        smooth = 0
     # From the first to the last value of the chosen variables (the longest one when
     # several), not over every date of the file.
     selected = _span(raw[variables]).copy()
@@ -559,7 +561,7 @@ def decompose(
                 yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True
             )
             model.fit(frame.dropna(subset=["y"]))
-            prediction = model.predict(frame[["ds"]])
+            prediction = repeatable_predict(model, frame[["ds"]])
         except Exception as exc:  # Stan and pandas errors alike.
             result.note("warning", f"Prophet failed: {exc}", "decomposition_failed")
         else:
@@ -844,6 +846,10 @@ def _calendar_colors(colorscale: Optional[str]) -> dict:
     return dict(colors=_colorscale(colorscale), zero_color=None, nan_color="#d9d9d9")
 
 
+# plotly-calheatmap's gap between rows allows 17 rows of 4 months; longer series are drawn here.
+CALENDAR_LIBRARY_MONTHS = 68
+
+
 def calendar(
     series,
     *,
@@ -903,14 +909,21 @@ def calendar(
         hourly = s.raw[[col]].resample(FREQ["Hourly"]).agg(agg).reset_index()
         hourly.columns = ["datetime", col]
         hourly[col] = hourly[col].ffill().fillna(0)
-        fig = hourly_calheatmap(
-            data=hourly,
-            x="datetime",
-            y=col,
-            colorscale=colorscale or "Viridis",
-            title=f"Hourly {col} Heatmap ({s.agg_label})",
-        )
-        fig.update_layout(height=850)
+        title = f"Hourly {col} Heatmap ({s.agg_label})"
+        months = hourly["datetime"].dt.to_period("M").nunique()
+        if months <= CALENDAR_LIBRARY_MONTHS:
+            fig = hourly_calheatmap(
+                data=hourly,
+                x="datetime",
+                y=col,
+                colorscale=colorscale or "Viridis",
+                title=title,
+            )
+            fig.update_layout(height=850)
+        else:
+            fig = figs.hourly_calendar_figure(
+                hourly.set_index("datetime")[col], colorscale or "Viridis", title
+            )
         result.tables["values"] = hourly.set_index("datetime")
     result.figures["calendar"] = fig
     return result
@@ -1124,6 +1137,9 @@ def forecast(
     return result
 
 
+MIN_CHANGEPOINT_ROWS = 3  # Fewer leave Prophet no place for a changepoint.
+
+
 def _changepoints_of(
     Prophet,
     frame: pd.DataFrame,
@@ -1145,7 +1161,7 @@ def _changepoints_of(
         seasonality_mode="additive",
     )
     model.fit(frame.dropna(subset=["y"]))
-    prediction = model.predict(frame[["ds"]])
+    prediction = repeatable_predict(model, frame[["ds"]])
     deltas = np.array(model.params["delta"]).mean(axis=0)
     size = np.abs(deltas)
     if n is None:
@@ -1199,6 +1215,18 @@ def changepoints(
         # Only this variable's own dates, its gaps left empty (not filled with a last value).
         frame = _span(s.data[col]).rename_axis("ds").reset_index()
         frame.columns = ["ds", "y"]
+        points = int(frame["y"].notna().sum())
+        if points < MIN_CHANGEPOINT_ROWS:
+            problem = (
+                f"Changepoints need at least {MIN_CHANGEPOINT_ROWS} dates with a value, and there "
+                f"{'is' if points == 1 else 'are'} {points}. Choose a finer summarization frequency."
+            )
+            result.note(
+                "warning",
+                f"{col}: {problem}" if len(variables) > 1 else problem,
+                "changepoints_failed",
+            )
+            continue
         prediction, dates, table = _changepoints_of(
             Prophet,
             frame,
@@ -1227,8 +1255,10 @@ def changepoints(
             f"No significant changepoints detected for {', '.join(none)}.",
             "no_changepoints",
         )
+    if not fitted:
+        return result
     result.figures = _arrange(
-        variables,
+        list(fitted),
         layout,
         same_y,
         lambda col: figs.changepoint_figure(*fitted[col], f"Changepoints - {col}"),

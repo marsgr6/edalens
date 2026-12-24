@@ -3,10 +3,24 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
-## Unreleased
+## 0.5.10 (2026-12-24)
 
 - Docs corrected against the code; added `CITATION.cff`, `CONTRIBUTING.md` and this file.
 - CI runs the tests on Python 3.10 to 3.13 and measures coverage.
+
+Fixed, found by comparing EDALens with R and by running the code of every page:
+
+- **Results that change:** the PCA loadings table and heatmap without standardizing now hold
+  the variable–component correlations their titles promise. Standardized PCA is unchanged.
+- **Results that change:** a distribution fit with a spike on one value (often 0) gets no AIC or
+  BIC, with a warning, instead of ranking first.
+- **Results that change:** Prophet's prediction bands are the same on every run.
+- Catplot draws a Size column, on one scale for the whole chart, and a faceted swarm names its categories.
+- The missing-data heatmap and dendrogram work with pandas 3.
+- A rolling window of 1 means no smoothing instead of an error.
+- Forecasting and Changepoint Analysis explain when there are too few periods.
+- The hourly calendar draws series longer than 68 months.
+- The Plotly code of a scatter works when the Size column has missing or negative values.
 
 ## 0.5.9 (2026-12-23)
 
