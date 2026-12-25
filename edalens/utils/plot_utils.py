@@ -1,7 +1,7 @@
 """Figure builders that are independent of Streamlit, so they can be unit-tested."""
 
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,15 @@ FIGURE_CHROME_PX = 140
 # Violin thickness in category units (1 = the whole slot of one group). Plotly's
 # automatic width draws the top (horizontal) violins as thin slivers here.
 MARGINAL_VIOLIN_WIDTH = 0.7
+
+
+def free_name(name: str, taken: Iterable) -> str:
+    """``name`` for a column EDALens adds, with underscores after it if the user's columns
+    ``taken`` already use it (melted data has a "value" column, for example)."""
+    taken = set(taken)
+    while name in taken:
+        name += "_"
+    return name
 
 
 def _rgba(color: str, alpha: float) -> str:
@@ -874,7 +883,8 @@ def bar_summary(
     scale: str = "Values",
     error: str = "None",
 ) -> pd.DataFrame:
-    """One row per bar: the grouping columns plus ``value`` (and ``error`` for means).
+    """One row per bar: the grouping columns plus ``value`` (and ``error`` for means); see
+    ``free_name`` for when a grouping column has one of those names.
 
     Without ``y`` the value is the number of rows (a count plot); with ``y`` it is
     ``aggregation`` of ``y``. ``scale`` turns values into percentages of the total
@@ -884,21 +894,22 @@ def bar_summary(
     panel = [f for f in facets if f]
     keys = list(dict.fromkeys(k for k in [x, hue, *panel] if k))
     data = frame.dropna(subset=keys)
+    value_, error_ = free_name("value", keys), free_name("error", keys)
     grouped = data.groupby(keys, observed=True, sort=False)
     if y is None:
-        summary = grouped.size().rename("value").reset_index()
+        summary = grouped.size().rename(value_).reset_index()
     else:
-        summary = grouped[y].agg(_BAR_FUNCS[aggregation]).rename("value").reset_index()
+        summary = grouped[y].agg(_BAR_FUNCS[aggregation]).rename(value_).reset_index()
         if aggregation == "Mean" and error != "None":
             spread = grouped[y].agg(["std", "count"]).reset_index(drop=True)
             if error == "SD":
-                summary["error"] = spread["std"].to_numpy()
+                summary[error_] = spread["std"].to_numpy()
             else:
                 from scipy.stats import t
 
                 n = spread["count"].to_numpy()
                 with np.errstate(invalid="ignore", divide="ignore"):
-                    summary["error"] = t.ppf(0.975, np.maximum(n - 1, 1)) * spread["std"].to_numpy() / np.sqrt(n)
+                    summary[error_] = t.ppf(0.975, np.maximum(n - 1, 1)) * spread["std"].to_numpy() / np.sqrt(n)
     if scale != "Values":
         within = {
             "Percent of total": panel,
@@ -906,8 +917,8 @@ def bar_summary(
             "Percent within color": panel + ([hue] if hue else []),
         }[scale]
         within = list(dict.fromkeys(within))
-        totals = summary.groupby(within, observed=True)["value"].transform("sum") if within else summary["value"].sum()
-        summary["value"] = 100 * summary["value"] / totals
+        totals = summary.groupby(within, observed=True)[value_].transform("sum") if within else summary[value_].sum()
+        summary[value_] = 100 * summary[value_] / totals
     return summary
 
 
@@ -917,7 +928,7 @@ BAR_LABEL_PX = 11
 HORIZONTAL_LABEL_MAX_BARS = 24
 
 
-def _bar_labels(fig, summary, x, hue, facet_col, facet_row, stacked, percent) -> None:
+def _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent) -> None:
     template = "%{y:.1f}%" if percent else "%{y:.4~g}"
     if stacked:
         # Inside each segment, all the same size; segments too small for it stay blank.
@@ -937,8 +948,8 @@ def _bar_labels(fig, summary, x, hue, facet_col, facet_row, stacked, percent) ->
         constraintext="none",  # Never shrunk to the bar's width: the same size everywhere.
         cliponaxis=False,
     )
-    values = summary["value"] + (summary["error"].fillna(0) if "error" in summary else 0)
-    top, bottom = float(values.max()), float(summary["value"].min())
+    values = summary[value] + (summary[error].fillna(0) if error in summary else 0)
+    top, bottom = float(values.max()), float(summary[value].min())
     if bottom >= 0 and top > 0:  # Room above the tallest bar for its label.
         fig.update_yaxes(range=[0, top * (1.16 if vertical else 1.08)])
 
@@ -959,18 +970,20 @@ def bar_figure(
     date_group: Optional[str] = None,
 ) -> go.Figure:
     """Bars from ``bar_summary`` output; a datetime X gets a date axis."""
+    keys = [x, hue, facet_col, facet_row]
+    value, error = free_name("value", keys), free_name("error", keys)
     fig = px.bar(
         summary,
         x=x,
-        y="value",
+        y=value,
         color=hue,
         facet_col=facet_col,
         facet_row=facet_row,
-        error_y="error" if "error" in summary else None,
+        error_y=error if error in summary else None,
         barmode="relative" if stacked else "group",
         category_orders=category_orders or {},
         color_discrete_sequence=palette,
-        labels={"value": value_label},
+        labels={value: value_label},
         title=title,
         width=800,
         height=600,
@@ -983,7 +996,7 @@ def bar_figure(
     fig.update_traces(offsetgroup="stack" if stacked else "", alignmentgroup="")
     fig.update_layout(bargap=0.15, bargroupgap=0.05)
     if show_labels:
-        _bar_labels(fig, summary, x, hue, facet_col, facet_row, stacked, percent)
+        _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent)
     if pd.api.types.is_datetime64_any_dtype(summary[x]):
         if date_group in ("Week", "Month", "Year"):
             fig.update_xaxes(tickformat=DATE_GROUPS[date_group][1])
@@ -1049,7 +1062,8 @@ def line_summary(
     aggregation: str = "Mean",
     interval: str = "None",
 ) -> pd.DataFrame:
-    """One row per X step of each line: columns ``groups``, ``x``, value, lower, upper.
+    """One row per X step of each line: columns ``groups``, ``x``, value, lower, upper
+    (see ``free_name`` for when a grouping column has one of those names).
 
     Lines are split by ``groups`` (color, style, facets). Each X step is aggregated,
     or, with RAW_VALUES, every row is kept. Rows come in line order, then X order
@@ -1061,16 +1075,19 @@ def line_summary(
     data[y] = pd.to_numeric(data[y], errors="coerce")
     data = data.dropna(subset=[x, y])
     keys = groups + [x]
+    value_, lower_, upper_ = (free_name(n, keys) for n in ("value", "lower", "upper"))
     if aggregation == RAW_VALUES:
-        out = data.rename(columns={y: "value"})
+        out = data.assign(**{value_: data[y]})
         if out.empty:
-            return out.assign(lower=[], upper=[])
+            return out.assign(**{lower_: [], upper_: []})
         out = out.sort_values(keys, kind="stable") if keys else out
-        return out[keys + ["value"]].assign(lower=np.nan, upper=np.nan).reset_index(drop=True)
+        return out[keys + [value_]].assign(**{lower_: np.nan, upper_: np.nan}).reset_index(drop=True)
 
     stats = data.groupby(keys, observed=True, sort=True)[y].agg(
         value=_BAR_FUNCS[aggregation], mean="mean", std="std", count="count"
-    ).reset_index()
+    )
+    lines = stats.index.to_frame(index=False)  # Kept apart: a key may be called "mean", too.
+    stats = stats.reset_index(drop=True)
     stats = stats[stats["count"] > 0]
     level = LINE_INTERVALS.get(interval)
     lower = upper = pd.Series(np.nan, index=stats.index)
@@ -1083,7 +1100,8 @@ def line_summary(
         with np.errstate(invalid="ignore", divide="ignore"):
             half = t.ppf((1 + level) / 2, stats["count"] - 1) * se
         lower, upper = stats["mean"] - half, stats["mean"] + half
-    return stats[keys + ["value"]].assign(lower=lower, upper=upper).reset_index(drop=True)
+    return lines.loc[stats.index].assign(
+        **{value_: stats["value"], lower_: lower, upper_: upper}).reset_index(drop=True)
 
 
 def line_widths(frame: pd.DataFrame, groups: Sequence[str], width: str,
@@ -1171,8 +1189,9 @@ def step_histogram_frame(
     previous ones (in color order) within a panel.
     """
     edges = histogram_edges(frame[x])
+    height = free_name("value", [x, hue, *facets])
     if edges is None:
-        return pd.DataFrame(columns=[x, "value"])
+        return pd.DataFrame(columns=[x, height])
     widths = np.diff(edges)
     panel = [f for f in facets if f]
     keys = list(dict.fromkeys(k for k in [*panel, hue] if k))
@@ -1208,7 +1227,7 @@ def step_histogram_frame(
         # A closed outline: up from zero at the first edge, across each bin, down at the last edge.
         xs = np.concatenate([[edges[0]], edges[:-1], [edges[-1], edges[-1]]])
         ys = np.concatenate([[0.0], heights, [heights[-1], 0.0]])
-        part = pd.DataFrame({x: xs, "value": ys})
+        part = pd.DataFrame({x: xs, height: ys})
         for column, value in labels.items():
             part[column] = value
         out.append(part)

@@ -61,7 +61,7 @@ def test_compare_two_groups_matches_welch():
 
 
 def test_compare_posthoc_auto_follows_the_test():
-    assert st.compare(frame(), "x", "group").params["posthoc"] == "tukey"
+    assert st.compare(frame(), "x", "group").params["posthoc"] == "games-howell"
     assert (
         st.compare(frame(), "x", "group", test="rank").params["posthoc"] == "rank-pairs"
     )

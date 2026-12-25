@@ -24,6 +24,26 @@ KNN_NEIGHBORS = 5
 # Set by ``edalens.walk(df)``: path of a pickled DataFrame to preload in every session.
 PRESET_DATA_ENV = "EDALENS_DATA"
 PRESET_DATA_LABEL = "DataFrame from notebook"
+# Cells the app reads as missing, besides pandas' own.
+NA_VALUES = ['', 'NA', 'N/A', 'na', 'n/a', 'NaN', 'nan', 'NULL', 'null', 'missing', '-', '--']
+INDEX_SUFFIX = " (first column as index)"  # After the file's name in ``last_uploaded_file``.
+
+
+def read_csv(source, index_first: bool = False) -> tuple[pd.DataFrame, str]:
+    """Read a CSV as the app does; with ``index_first`` its first column becomes the row index.
+
+    An unnamed first column (pandas' own row numbers) is named "index". A column with
+    repeated or missing labels cannot be an index, so it stays a column and its name is
+    returned too ("" otherwise).
+    """
+    df = pd.read_csv(source, na_values=NA_VALUES, keep_default_na=True)
+    if not index_first or df.shape[1] < 2:
+        return df, ""
+    first = df.columns[0]
+    if df[first].isna().any() or not df[first].is_unique:
+        return df, str(first)
+    name = "index" if str(first).startswith("Unnamed: ") else first
+    return df.set_index(first).rename_axis(name), ""
 
 
 class OperationError(ValueError):

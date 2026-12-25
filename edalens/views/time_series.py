@@ -7,9 +7,10 @@ import streamlit as st
 from edalens import ts
 from edalens.result import EDALensError
 from edalens.utils import keep
-from edalens.utils.data_processing import date_columns, guess_dayfirst
+from edalens.utils.data_processing import NA_VALUES, date_columns, guess_dayfirst
 from edalens.utils.prophet_lite import prophet_class
-from edalens.utils.apicode import LOAD_PROCESSED, call, result_code
+from edalens.utils.apicode import LOAD_PROCESSED, call, literal, result_code
+from edalens.utils.source import clean_line, load_lines
 from edalens.utils.ui import code_expander, plotly_chart, reset_buttons, show_notes, sidebar_menu, start_charts
 
 # Real Prophet where installed; in browser mode (Stan cannot run in WebAssembly) a numpy
@@ -185,7 +186,10 @@ def _code_setup(variables, freq, agg, smooth) -> list:
     source = st.session_state.get(CODE_SOURCE) or {"read": LOAD_PROCESSED, "date": None, "dayfirst": None}
     params = {"date": source["date"], "variables": list(variables), "freq": freq.lower() if freq else None,
               "agg": agg, "smooth": smooth, "dayfirst": source["dayfirst"]}
-    return [source["read"], f"series = {call('ts.prepare', 'df', params)}"]
+    read = [source["read"]]
+    if read == [LOAD_PROCESSED]:  # The Load data page's dataset, with its cleaning steps.
+        read = load_lines(st.session_state, by_date=True)
+    return [*read, f"series = {call('ts.prepare', 'df', params)}"]
 
 
 def _api(result, name=None, setup=None, pick="figure"):
@@ -248,7 +252,6 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         return analysis_section
 
     if analysis_section == "Load Data":
-        na_values = ['', 'NA', 'N/A', 'na', 'n/a', 'NaN', 'nan', 'NULL', 'null', 'missing', '-', '--']
         df = None
 
         loaded = _loaded_frame()
@@ -277,9 +280,9 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                         "Upload another file to replace it.")
             if uploaded_file:
                 name = uploaded_file.name
-                read = f"df = pd.read_csv({name!r})  # The file uploaded on the Time Series page."
+                read = clean_line(literal(name), comment="The file uploaded on the Time Series page.")
                 try:
-                    df = pd.read_csv(uploaded_file, na_values=na_values)
+                    df = pd.read_csv(uploaded_file, na_values=NA_VALUES)
                     st.success("✅ File successfully uploaded!")
                 except Exception as e:
                     st.error(f"❌ Failed to load CSV: {e}")
@@ -297,11 +300,11 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                     if not github_url.lower().split("?")[0].endswith('.csv'):
                         st.error("❌ The provided link does not point to a CSV file.")
                         st.stop()
-                    read = f"df = pd.read_csv({github_url!r})"
+                    read = clean_line(literal(github_url))
                     response = requests.get(github_url, timeout=10)
                     response.raise_for_status()
                     csv_content = response.content.decode('utf-8')
-                    df = pd.read_csv(io.StringIO(csv_content), na_values=na_values)
+                    df = pd.read_csv(io.StringIO(csv_content), na_values=NA_VALUES)
                     st.success("✅ File successfully loaded from GitHub!")
                 except Exception as e:
                     st.error(f"❌ Failed to load CSV: {e}")
@@ -681,6 +684,6 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
                      column_config={c: st.column_config.NumberColumn(format="%.4g") for c in table.columns[2:]})
         code_expander(_api(result, "summary", setup, pick="table"), "trend_summary", "ts_trend_summary")
         st.caption("Trends are fitted against time, so gaps in the dates count. Slope: change per day and per "
-                   "year (in the variable's units). p-value below 0.05: the trend is unlikely to be chance; with "
-                   "seasonal or autocorrelated data it is optimistic (Remove seasonality helps with the first). R² (quadratic) well above R² (linear) means "
+                   "year (in the variable's units). p-value below 0.05: the trend is unlikely to be chance, if "
+                   "the values around the line are independent (Remove seasonality helps). R² (quadratic) well above R² (linear) means "
                    "the trend bends.")

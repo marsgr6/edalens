@@ -285,7 +285,7 @@ def test_time_series_code_reads_the_link_and_redraws_the_page(
         "Heatmap Profiles",
     )
     for code in codes:
-        assert f"pd.read_csv({URL!r})" in code and "dayfirst=True" in code
+        assert f"eda.clean({URL!r})" in code and "dayfirst=True" in code
         assert ("freq='weekly'" in code) == uses_freq
         assert ("freq" in code) == uses_freq
         namespace = run(code, tmp_path, urls={URL: daily()})

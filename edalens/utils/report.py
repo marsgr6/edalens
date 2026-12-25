@@ -182,11 +182,14 @@ class Report:
         Items the app made keep their edalens call, so the script recomputes them from the
         data; the others (and reports from older sessions) are written in as they are.
         """
-        from edalens.utils.apicode import IMPORTS, ApiCode, literal, needed_setup
+        from edalens.utils.apicode import IMPORTS, PROCESSED_CSV, ApiCode, literal, needed_setup
 
+        downloaded = any(PROCESSED_CSV in line for i in self.items if i.code for line in i.code["setup"])
         lines = [f'"""{self.title}: rebuilt with EDALens.', "",
-                 "Run it next to the data files it reads (for the app's data: Load data page →",
-                 '"Download Processed Data as CSV"). Needs pip install edalens."""', "",
+                 *(["Run it next to processed_dataset.csv: Load data page → "
+                    "\"Download Processed Data as CSV\"."] if downloaded else
+                   ["Run it next to the data file it reads."]),
+                 'Needs pip install edalens."""', "",
                  IMPORTS.rstrip("\n")]
         need_pio = any(i.kind == PLOTLY and not i.code for i in self.items)
         need_io = any(i.kind == TABLE and not i.code for i in self.items)

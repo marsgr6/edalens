@@ -77,7 +77,7 @@ Then *Preview* the result and *Download Processed Data as CSV*.
 | Section | What you get |
 |---|---|
 | Summary | One row per column: type, missing count and %, unique values; for numbers mean, median, SD, min, max, skew and the outlier count (IQR or z-score); the most common label for text. Duplicate rows are counted, listed and can be removed. **➕ Add table to report** |
-| Compare groups | A numeric column across the groups of a categorical one: Welch's t-test (2 groups) or one-way ANOVA, or rank-based Mann-Whitney U / Kruskal-Wallis; effect sizes (Cohen's d, rank-biserial r, η², ε²) with small/medium/large labels; group table and box plot. **Pairwise comparisons** (post-hoc): every pair's difference with simultaneous 90/95/99 % intervals in a forest plot with a zero line (an interval without 0 is significant) and a table — Tukey HSD (means, equal variances), Games-Howell (means, unequal variances) or Mann-Whitney with Holm-adjusted p-values and Hodges-Lehmann shifts (rank-based). **Assumption checks**: Shapiro-Wilk per group, Levene's test with advice, and a normal QQ plot per group. Two categorical columns: chi-square test of independence with Cramér's V and the contingency table, a heatmap of adjusted residuals (which cells depart from independence), expected counts, and Fisher's exact test for 2 × 2 tables |
+| Compare groups | A numeric column across the groups of a categorical one: Welch's t-test (2 groups) or Welch's ANOVA, which do not assume equal variances (**Assume equal variances** gives Student's t-test and the classic one-way ANOVA), or rank-based Mann-Whitney U / Kruskal-Wallis; effect sizes (Cohen's d, rank-biserial r, η², ε²) with small/medium/large labels; with two groups, a positive effect means that the first one is higher, and the result names it. ε² is (H − k + 1)/(n − k). When a test cannot be computed (infinite values, no variation) the result says why; group table and box plot. **Pairwise comparisons** (post-hoc): every pair's difference with simultaneous 90/95/99 % intervals in a forest plot with a zero line and a table; significance follows the adjusted p-value — Games-Howell (means, unequal variances; the default), Tukey HSD (means, equal variances) or Mann-Whitney with Holm-adjusted p-values and Hodges-Lehmann shifts (rank-based). **Assumption checks**: Shapiro-Wilk per group, Levene's test with advice, and a normal QQ plot per group. Two categorical columns: chi-square test of independence with Cramér's V and the contingency table, a heatmap of adjusted residuals (which cells depart from independence), expected counts, and Fisher's exact test for 2 × 2 tables. **Paired measurements**: two conditions of the same patient, student or date; the mean difference with its interval (paired t-test, or a block bootstrap for pairs that follow each other in time) and effect size dz. **Weekdays and weekends**: from a date column, one difference per week (daily means first; at least 4 weekdays and both weekend days), with a bootstrap over blocks of 4 weeks. Both take several columns and draw their intervals and every difference |
 | Correlations | Pearson, Spearman or Kendall matrix of chosen numeric columns, the strongest pairs with p-values, and Cramér's V between categorical columns |
 | Outliers | Flag values by IQR (k × IQR beyond the quartiles) or z-score (k SD from the mean) in chosen columns; counts per column, flagged rows with the outlying values highlighted, and **Exclude these rows** (a step in the history, so it applies to every page) |
 | PCA | Principal components of chosen numeric columns (standardized or only centred; ID-like columns left out by default): scree plot with cumulative variance and the eigenvalue-1 line, variance table with a suggested number of components, biplot of any two PCs (rows colored by a category, variable arrows), variable–component correlation heatmap, and **Add PC1–PCk as columns** (a step in the history, so PCs can be plotted on every page) |
@@ -119,19 +119,24 @@ chart is redrawn (on Visualization, Statistics and Time Series, per chart, for t
 browser tab's session); click the legend entry again to bring one back.
 
 Under the main plot types (bars, boxes, lineplot, histogram, scatter, catplot,
-correlation) **🐍 Python code** shows pandas and plotly express code that
-recreates the chart from the processed CSV, with the same columns, settings and
-category orders; finishing touches EDALens adds (bar labels, step outlines, mean
+correlation) **🐍 Python code** has an EDALens tab (see below) and a Plotly tab: pandas and
+plotly express code that recreates the chart from the processed CSV, with the same columns,
+types, settings and category orders; finishing touches EDALens adds (bar labels, step outlines, mean
 markers) are noted in comments.
 
 The Statistics and Time Series pages show **🐍 Python code** too, under their
 charts and main tables: the `eda.stats` or `eda.ts` call with the options set on
 the page (only those that differ from the defaults), with a `.py` download. Time
-Series code first loads the data as the page did (the processed CSV, the uploaded
-file's name, or the GitHub link) and prepares the series with `eda.ts.prepare`
+Series code prepares the series with `eda.ts.prepare`
 (date column, day/month order, frequency, aggregation, smoothing). Temporal Profiles
 and Heatmap Profiles use the original rows, so those sidebar options are greyed there
 and left out of the code.
+
+EDALens code starts **from the raw data**: `df = eda.clean("cars.csv", [...])` reads the file
+(or the GitHub link) as the app did and repeats every step of the Load data, Missing Data and
+Statistics pages, in order. Put the script next to your file. For data opened from a notebook
+the code starts from `raw`, the DataFrame you passed to `edalens.walk` or `edalens.show`. If the
+app does not know the file (a session saved by an old version), the code reads the processed CSV.
 
 Catplot and pairplot draw a random sample of 50,000 rows when the data is
 larger, so the browser stays responsive, and scatter draws that many points (its

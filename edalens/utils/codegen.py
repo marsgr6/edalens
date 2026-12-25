@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
+from edalens.utils.plot_utils import free_name
+
 HEADER = '''import pandas as pd
 import plotly.express as px
 
@@ -62,29 +64,30 @@ def bars(x: str, y: Optional[str], hue: Optional[str], facets: Sequence[Optional
          dates: Optional[str] = None) -> str:
     panel = [f for f in facets if f]
     keys = list(dict.fromkeys(k for k in [x, hue, *panel] if k))
+    value, spread = free_name("value", keys), free_name("error", keys)
     func = {"Sum": "sum", "Mean": "mean", "Median": "median", "Min": "min", "Max": "max", "Count": "count"}
     if y is None:
-        summary = f"summary = df.dropna(subset={keys!r}).groupby({keys!r}).size().reset_index(name='value')"
+        summary = f"summary = df.dropna(subset={keys!r}).groupby({keys!r}).size().reset_index(name={value!r})"
     else:
         summary = (f"grouped = df.dropna(subset={keys!r}).groupby({keys!r})[{y!r}]\n"
-                   f"summary = grouped.agg({func[aggregation]!r}).reset_index(name='value')")
+                   f"summary = grouped.agg({func[aggregation]!r}).reset_index(name={value!r})")
         if aggregation == "Mean" and error == "SD":
-            summary += "\nsummary['error'] = grouped.std().to_numpy()"
+            summary += f"\nsummary[{spread!r}] = grouped.std().to_numpy()"
         elif aggregation == "Mean" and error != "None":
             summary += ("\nfrom scipy.stats import t\nn = grouped.count().to_numpy()\n"
-                        "summary['error'] = t.ppf(0.975, n - 1) * grouped.std().to_numpy() / n ** 0.5  # 95% CI")
+                        f"summary[{spread!r}] = t.ppf(0.975, n - 1) * grouped.std().to_numpy() / n ** 0.5  # 95% CI")
     if scale != "Values":
         within = {"Percent of total": panel, "Percent within X": panel + [x],
                   "Percent within color": panel + ([hue] if hue else [])}[scale]
         within = list(dict.fromkeys(within))
-        total = f"summary.groupby({within!r})['value'].transform('sum')" if within else "summary['value'].sum()"
-        summary += f"\nsummary['value'] = 100 * summary['value'] / {total}  # {scale}"
+        total = f"summary.groupby({within!r})[{value!r}].transform('sum')" if within else f"summary[{value!r}].sum()"
+        summary += f"\nsummary[{value!r}] = 100 * summary[{value!r}] / {total}  # {scale}"
     figure = px_call(
-        "bar", "summary", x=x, y="value", color=hue, facet_col=facets[0] if facets else None,
+        "bar", "summary", x=x, y=value, color=hue, facet_col=facets[0] if facets else None,
         facet_row=facets[1] if len(facets) > 1 else None,
-        error_y="error" if aggregation == "Mean" and error != "None" and y else None,
+        error_y=spread if aggregation == "Mean" and error != "None" and y else None,
         barmode="relative" if stacked else "group", category_orders=category_orders,
-        color_discrete_sequence=True, labels={"value": value_label}, title=title,
+        color_discrete_sequence=True, labels={value: value_label}, title=title,
     )
     if not dates:
         figure += "\nfig.update_xaxes(type='category')"
@@ -95,25 +98,27 @@ def lineplot(x: str, y: str, groups: Sequence[str], hue: Optional[str], style: O
              facet_col: Optional[str], facet_row: Optional[str], aggregation: str, interval: str,
              markers: bool, category_orders: dict, title: str, y_title: str, dates: Optional[str] = None) -> str:
     keys = list(dict.fromkeys([*[g for g in groups if g and g != x], x]))
+    value, spread_name = free_name("value", keys), free_name("spread", keys)
     if aggregation.startswith("None"):
-        summary = f"summary = df.dropna(subset=[{x!r}, {y!r}]).sort_values({keys!r}).rename(columns={{{y!r}: 'value'}})"
+        summary = (f"summary = df.dropna(subset=[{x!r}, {y!r}]).sort_values({keys!r})\n"
+                   f"summary[{value!r}] = summary[{y!r}]")
         interval = "None"
     else:
         func = {"Mean": "mean", "Median": "median", "Sum": "sum", "Min": "min", "Max": "max"}[aggregation]
         summary = (f"grouped = df.dropna(subset=[{x!r}, {y!r}]).groupby({keys!r})[{y!r}]\n"
-                   f"summary = grouped.agg({func!r}).reset_index(name='value')")
+                   f"summary = grouped.agg({func!r}).reset_index(name={value!r})")
         if aggregation == "Mean" and interval == "SD":
-            summary += "\nsummary['spread'] = grouped.std().to_numpy()  # ±1 SD"
+            summary += f"\nsummary[{spread_name!r}] = grouped.std().to_numpy()  # ±1 SD"
         elif aggregation == "Mean" and interval != "None":
             level = float(interval.split("%")[0]) / 100
             summary += ("\nfrom scipy.stats import t\nn = grouped.count().to_numpy()\n"
-                        f"summary['spread'] = t.ppf({(1 + level) / 2!r}, n - 1) * grouped.std().to_numpy() / n ** 0.5"
+                        f"summary[{spread_name!r}] = t.ppf({(1 + level) / 2!r}, n - 1) * grouped.std().to_numpy() / n ** 0.5"
                         f"  # {interval}")
-    spread = "spread" if aggregation == "Mean" and interval != "None" else None
+    spread = spread_name if aggregation == "Mean" and interval != "None" else None
     figure = px_call(
-        "line", "summary", x=x, y="value", color=hue, line_dash=style if style != hue else None,
+        "line", "summary", x=x, y=value, color=hue, line_dash=style if style != hue else None,
         facet_col=facet_col, facet_row=facet_row, error_y=spread, markers=markers or None,
-        category_orders=category_orders, color_discrete_sequence=True, labels={"value": y_title}, title=title,
+        category_orders=category_orders, color_discrete_sequence=True, labels={value: y_title}, title=title,
     )
     if spread:
         figure += "\n# EDALens can draw the spread as a shaded band instead of error bars."

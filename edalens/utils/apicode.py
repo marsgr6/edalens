@@ -9,10 +9,15 @@ rebuilt as one Python script (``edalens.utils.report.Report.to_python``).
 
 from __future__ import annotations
 
+import datetime
 import inspect
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Optional
+
+import numpy as np
+import pandas as pd
 
 IMPORTS = "import pandas as pd\nimport edalens as eda\n"
 PROCESSED_CSV = "processed_dataset.csv"
@@ -33,8 +38,12 @@ def literal(value) -> str:
     if isinstance(value, (list, tuple)):
         items = ", ".join(literal(v) for v in value)
         return f"[{items}]" if isinstance(value, list) else f"({items}{',' if len(value) == 1 else ''})"
+    if isinstance(value, (np.datetime64, datetime.date)):  # Timestamps and datetimes are dates too.
+        return f"pd.Timestamp({str(pd.Timestamp(value))!r})"
     if hasattr(value, "item") and not hasattr(value, "__len__"):  # numpy scalars
         value = value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"float({str(value)!r})"
     return repr(value)
 
 

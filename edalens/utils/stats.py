@@ -3,7 +3,7 @@
 - ``summary_table``: one row per column (type, missing, unique, mean, median, sd,
   skew, outliers) and ``duplicate_rows``.
 - ``compare_groups``: a numeric column across the levels of a categorical one
-  (t-test / ANOVA or Mann-Whitney / Kruskal-Wallis, with an effect size).
+  (Welch's t-test / ANOVA or Mann-Whitney / Kruskal-Wallis, with an effect size).
 - ``chi_square``: two categorical columns, with Cramér's V.
 - ``correlations``: Pearson / Spearman / Kendall with p-values, top pairs, and
   ``cramers_v_matrix`` for categorical columns.
@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Optional, Sequence
@@ -154,22 +155,34 @@ class TestResult:
     effect_label: str
     groups: pd.DataFrame = field(default_factory=pd.DataFrame)
     notes: list = field(default_factory=list)
+    problem: str = ""  # Why the test could not be computed.
+    higher: str = ""  # Two groups: the one with the higher values.
 
     @property
-    def significant(self) -> bool:
-        return bool(self.p_value < ALPHA)
+    def computed(self) -> bool:
+        return bool(np.isfinite(self.statistic) and np.isfinite(self.p_value))
+
+    @property
+    def significant(self) -> Optional[bool]:
+        """None when the test could not be computed: that is not "no difference"."""
+        return bool(self.p_value < ALPHA) if self.computed else None
 
     def sentence(self) -> str:
+        if not self.computed:
+            return f"{self.test}: the test could not be computed, because {self.problem or 'its p-value is undefined'}."
         verdict = "a significant difference" if self.significant else "no significant difference"
+        higher = f"; {self.higher} higher" if self.higher else ""
         return (
             f"{self.test}: statistic = {self.statistic:.3g}, {format_p(self.p_value)} → "
             f"{verdict} at α = {ALPHA}. Effect size {self.effect_name} = {self.effect:.3g} "
-            f"({self.effect_label})."
+            f"({self.effect_label}{higher})."
         )
 
 
 def format_p(p: float) -> str:
-    """'p < 0.001' or 'p = 0.034'."""
+    """'p < 0.001', 'p = 0.034' or 'p not available'."""
+    if np.isnan(p):
+        return "p not available"
     return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
 
 
@@ -182,15 +195,60 @@ def _label(value: float, cuts: Sequence[float]) -> str:
     return "large"
 
 
+def welch_anova(arrays: Sequence[np.ndarray]) -> tuple[float, float]:
+    """Welch's ANOVA (F, p): do the means differ, without assuming equal variances?
+    (SciPy has it only from 1.16, which needs Python 3.11.) NaN when a group does not vary."""
+    n = np.array([len(a) for a in arrays], dtype=float)
+    means = np.array([a.mean() for a in arrays])
+    variances = np.array([a.var(ddof=1) for a in arrays])
+    if not (np.isfinite(variances).all() and (variances > 0).all()):
+        return np.nan, np.nan
+    k = len(arrays)
+    weights = n / variances
+    grand = (weights * means).sum() / weights.sum()
+    between = (weights * (means - grand) ** 2).sum() / (k - 1)
+    spread = ((1 - weights / weights.sum()) ** 2 / (n - 1)).sum()
+    f = between / (1 + 2 * (k - 2) / (k**2 - 1) * spread)
+    return float(f), float(stats.f.sf(f, k - 1, (k**2 - 1) / (3 * spread)))
+
+
+def _why_not_computed(samples: dict, value: str) -> str:
+    """The reason a comparison of groups has no p-value."""
+    values = np.concatenate(list(samples.values()))
+    if not np.isfinite(values).all():
+        return f"{value} has infinite values"
+    if np.ptp(values) == 0:
+        return f"every value of {value} is the same"
+    still = [k for k, v in samples.items() if np.ptp(v) == 0]
+    if still:
+        return f"{value} does not vary within {', '.join(still)}"
+    return "its p-value is undefined for these data"
+
+
 def compare_groups(
-    frame: pd.DataFrame, value: str, group: str, test: str = PARAMETRIC, min_size: int = 2
+    frame: pd.DataFrame, value: str, group: str, test: str = PARAMETRIC, min_size: int = 2,
+    equal_var: bool = False,
 ) -> TestResult:
     """Does ``value`` differ across the levels of ``group``?
 
     Two groups: Welch's t-test with Cohen's d (parametric) or Mann-Whitney U with
-    the rank-biserial correlation. More: one-way ANOVA with eta² or Kruskal-Wallis
-    with epsilon². Groups with fewer than ``min_size`` values are left out.
+    the rank-biserial correlation; both effects are positive when the first group (the
+    first row of ``groups``) is higher. More: Welch's ANOVA with eta² or Kruskal-Wallis
+    with epsilon², (H - k + 1) / (n - k). ``equal_var``: Student's t-test and the classic
+    one-way ANOVA, which assume equal variances. Groups with fewer than ``min_size``
+    values are left out. A test without a p-value gives the reason in ``problem``.
     """
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # Reported in ``problem`` instead.
+        result, samples = _compare_groups(frame, value, group, test, min_size, equal_var)
+    if not result.computed:
+        result.problem = _why_not_computed(samples, value)
+    elif len(samples) == 2 and result.effect:
+        result.higher = list(samples)[0 if result.effect > 0 else 1]
+    return result
+
+
+def _compare_groups(frame, value, group, test, min_size, equal_var) -> tuple[TestResult, dict]:
     data = frame[[value, group]].copy()
     data[value] = pd.to_numeric(data[value], errors="coerce")
     data = data.dropna()
@@ -216,28 +274,33 @@ def compare_groups(
     if len(arrays) == 2:
         a, b = arrays
         if test == PARAMETRIC:
-            result = stats.ttest_ind(a, b, equal_var=False)
+            result = stats.ttest_ind(a, b, equal_var=equal_var)
             pooled = np.sqrt(((len(a) - 1) * a.var(ddof=1) + (len(b) - 1) * b.var(ddof=1)) / (len(a) + len(b) - 2))
             d = (a.mean() - b.mean()) / pooled if pooled > 0 else 0.0
-            return TestResult("Welch's t-test", result.statistic, result.pvalue, "Cohen's d", d,
-                              _label(d, (0.2, 0.5, 0.8)), groups, notes)
+            name = "Student's t-test" if equal_var else "Welch's t-test"
+            return TestResult(name, result.statistic, result.pvalue, "Cohen's d", d,
+                              _label(d, (0.2, 0.5, 0.8)), groups, notes), samples
         result = stats.mannwhitneyu(a, b, alternative="two-sided")
-        r = 1 - 2 * result.statistic / (len(a) * len(b))
+        r = 2 * result.statistic / (len(a) * len(b)) - 1  # Positive when the first group is higher, like d.
         return TestResult("Mann-Whitney U", result.statistic, result.pvalue, "rank-biserial r", r,
-                          _label(r, (0.1, 0.3, 0.5)), groups, notes)
+                          _label(r, (0.1, 0.3, 0.5)), groups, notes), samples
     k = len(arrays)
     if test == PARAMETRIC:
-        result = stats.f_oneway(*arrays)
+        if equal_var:
+            name, (f, p) = "One-way ANOVA", stats.f_oneway(*arrays)
+        else:
+            name, (f, p) = "Welch's ANOVA", welch_anova(arrays)
         grand = np.concatenate(arrays).mean()
         between = sum(len(v) * (v.mean() - grand) ** 2 for v in arrays)
         total = ((np.concatenate(arrays) - grand) ** 2).sum()
         eta = between / total if total > 0 else 0.0
-        return TestResult("One-way ANOVA", result.statistic, result.pvalue, "η²", eta,
-                          _label(eta, (0.01, 0.06, 0.14)), groups, notes)
+        return TestResult(name, f, p, "η²", eta, _label(eta, (0.01, 0.06, 0.14)), groups, notes), samples
+    if np.ptp(np.concatenate(arrays)) == 0:  # Some SciPy versions raise here.
+        return TestResult("Kruskal-Wallis H", np.nan, np.nan, "ε²", np.nan, "", groups, notes), samples
     result = stats.kruskal(*arrays)
     epsilon = (result.statistic - k + 1) / (n_total - k) if n_total > k else 0.0
     return TestResult("Kruskal-Wallis H", result.statistic, result.pvalue, "ε²", epsilon,
-                      _label(epsilon, (0.01, 0.06, 0.14)), groups, notes)
+                      _label(max(epsilon, 0.0), (0.01, 0.06, 0.14)), groups, notes), samples
 
 
 def cramers_v(a: pd.Series, b: pd.Series) -> float:
@@ -361,7 +424,10 @@ def pairwise_comparisons(
     Tukey HSD and Games-Howell compare means (Games-Howell does not assume equal
     variances); the rank-based method uses Mann-Whitney U with Holm-adjusted p-values
     and the Hodges-Lehmann shift with a Bonferroni-adjusted interval.
-    An interval that does not contain 0 marks a significant difference.
+    "Significant" means an adjusted p-value below 1 - ``confidence``. For the first two
+    methods that is an interval without 0; the Bonferroni intervals of the rank-based one
+    are wider than its Holm p-values need, so an interval that just reaches 0 can still be
+    significant. A pair of groups without any variation has no p-value.
     """
     samples = group_samples(frame, value, group)
     if len(samples) < 2:
@@ -383,10 +449,12 @@ def pairwise_comparisons(
             se = np.sqrt(va + vb)
             df = (va + vb) ** 2 / (va**2 / (len(a) - 1) + vb**2 / (len(b) - 1)) if se > 0 else np.inf
             diff = b.mean() - a.mean()
-            q = abs(diff) / se * np.sqrt(2) if se > 0 else np.inf
+            if not (np.isfinite(se) and se > 0):  # Nothing varies (or a value is infinite): no test.
+                rows.append((names[j], names[i], diff, np.nan, np.nan, np.nan))
+                continue
             half = stats.studentized_range.ppf(confidence, k, df) / np.sqrt(2) * se
-            rows.append((names[j], names[i], diff, diff - half, diff + half,
-                         float(stats.studentized_range.sf(q, k, df)) if np.isfinite(q) else 0.0))
+            q = abs(diff) / se * np.sqrt(2)
+            rows.append((names[j], names[i], diff, diff - half, diff + half, float(stats.studentized_range.sf(q, k, df))))
     elif method == RANK_PAIRS:
         rng = np.random.default_rng(0)
         level = 1 - (1 - confidence) / len(pairs)  # Bonferroni: simultaneous coverage.
@@ -401,7 +469,7 @@ def pairwise_comparisons(
         raise ValueError(f"Unknown method {method!r}. Use one of {', '.join(PAIRWISE_METHODS)}.")
     table = pd.DataFrame(rows, columns=["Group", "vs", "Difference", "Lower", "Upper", "p-value (adj.)"])
     table.insert(0, "Comparison", table["Group"] + " - " + table["vs"])
-    table["Significant"] = (table["Lower"] > 0) | (table["Upper"] < 0)
+    table["Significant"] = table["p-value (adj.)"] < 1 - confidence
     return table.drop(columns=["Group", "vs"])
 
 
