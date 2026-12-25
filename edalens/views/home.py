@@ -3,7 +3,9 @@ import pandas as pd
 import requests
 import io
 import re
+from edalens.utils import data_processing
 from edalens.utils.data_processing import (
+    INDEX_SUFFIX,
     BIN_METHODS,
     OperationError,
     parse_dates,
@@ -280,25 +282,12 @@ def _cleaning(df):
 
 
 
-NA_VALUES = ['', 'NA', 'N/A', 'na', 'n/a', 'NaN', 'nan', 'NULL', 'null', 'missing', '-', '--']
-INDEX_SUFFIX = " (first column as index)"
-
-
 def read_csv(source, index_first=False):
-    """Read a CSV; with ``index_first`` its first column becomes the row index.
-
-    An unnamed first column (pandas' own row numbers) is named "index". A column
-    with repeated or missing labels cannot be an index, so it stays a column.
-    """
-    df = pd.read_csv(source, na_values=NA_VALUES, keep_default_na=True)
-    if not index_first or df.shape[1] < 2:
-        return df
-    first = df.columns[0]
-    if df[first].isna().any() or not df[first].is_unique:
-        st.warning(f"The first column ({first}) has repeated or missing values, so it was kept as a column.")
-        return df
-    name = "index" if str(first).startswith("Unnamed: ") else first
-    return df.set_index(first).rename_axis(name)
+    """The file as a table (see ``data_processing.read_csv``); warns if its first column cannot be the index."""
+    df, kept = data_processing.read_csv(source, index_first)
+    if kept:
+        st.warning(f"The first column ({kept}) has repeated or missing values, so it was kept as a column.")
+    return df
 
 
 GITHUB_ENTER_KEY = "_github_link_entered"
@@ -393,7 +382,7 @@ def home():
                 csv_content = response.content.decode('utf-8')
                 raw_df = read_csv(io.StringIO(csv_content), index_first)
                 st.session_state["operations"] = []
-                st.session_state["last_uploaded_file"] = github_link
+                st.session_state["last_uploaded_file"] = github_link + (INDEX_SUFFIX if index_first else "")
                 st.session_state.pop("filtered_df", None)
                 st.session_state.pop("current_numeric_cols", None)
                 st.session_state.pop("current_categorical_cols", None)
@@ -411,7 +400,6 @@ def home():
             st.error(f"An error occurred while loading the CSV: {e}")
 
     if uploaded_file:
-        na_values = ['', 'NA', 'N/A', 'na', 'n/a', 'NaN', 'nan', 'NULL', 'null', 'missing', '-', '--']
         source = uploaded_file.name + (INDEX_SUFFIX if index_first else "")
         if "last_uploaded_file" not in st.session_state or source != st.session_state["last_uploaded_file"]:
             st.session_state["operations"] = []

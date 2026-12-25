@@ -26,17 +26,18 @@ recreates a result. There is no backend or database: the app's data lives in the
 Streamlit session (`st.session_state`) and is lost when the browser session ends, unless
 the user saves it to a session file.
 
-Exceptions: loading, cleaning and imputing data (`utils/data_processing.py`) are app
-features with no public API function. The app exports their result as a CSV, which the
-generated code reads.
+Loading, cleaning and imputing (`utils/data_processing.py`) are steps the app records;
+`eda.clean(data, steps)` (`cleaning.py`) repeats them, and the generated code starts with
+that call (`utils/source.py` writes it).
 
 ## The analysis API
 
 | Module | Functions |
 |---|---|
 | `viz.py` | `bars`, `boxes`, `catplot`, `histogram`, `density`, `ridges`, `scatter`, `pairplot`, `heatmap`, `lineplot`, `candlestick`, `waterfall`, `missing`; shortcuts `density2d` and `regression` (scatter), `correlation` and `clustermap` (heatmap) |
-| `stats.py` | `summary`, `compare`, `association`, `correlations`, `cramers_v`, `outliers`, `pca`, `fit_distribution`, `probability` |
+| `stats.py` | `summary`, `compare`, `paired`, `association`, `correlations`, `cramers_v`, `outliers`, `pca`, `fit_distribution`, `probability` |
 | `ts.py` | `prepare` (returns a `TimeSeries`), then `plot`, `decompose`, `anomalies`, `profiles`, `calendar`, `heatmap_profiles`, `forecast`, `changepoints`, `trend` |
+| `cleaning.py` | `clean`: a CSV file or DataFrame after the app's recorded steps |
 | `result.py` | `Result` (named figures, tables, values and notes; shows itself in a notebook, saves as HTML), `Note`, `EDALensError` |
 | `tools.py` | The registry: every function above with its options, choices and ranges. The notebook controls are built from it, and a test checks that it matches the functions' signatures |
 | `widgets.py` | `interact`: ipywidgets controls for any registered function |

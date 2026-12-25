@@ -229,7 +229,16 @@ docstring lists its options: `help(eda.viz.histogram)`.
 **From the app to code.** Under every chart in the app, **🐍 Python code** shows
 the `eda.viz` call that recreates it, plus plain Plotly code where there is
 some; the Statistics and Time Series pages show their `eda.stats` and `eda.ts`
-calls the same way. Every `Result` from `eda.viz` carries the same call:
+calls the same way. The code starts from your raw file and repeats your cleaning steps:
+
+```python
+df = eda.clean("cars.csv", [
+    {"type": "cast_types", "numeric_cols": [], "categorical_cols": ["cylinders"]},
+    {"type": "filter_rows", "column": "origin", "values": ["usa", "japan"]},
+])
+```
+
+Every `Result` from `eda.viz` carries the same call:
 
 ```python
 r = eda.viz.scatter(df, x="bill_length_mm", y="bill_depth_mm", color="species")
@@ -250,21 +259,41 @@ df = pd.read_csv(
 eda.stats.summary(df).table("summary")
 ```
 
-**Do the groups differ?** `compare` picks the test (ANOVA here, with three
+**Do the groups differ?** `compare` picks the test (Welch's ANOVA here, with three
 groups), runs post-hoc comparisons and checks the assumptions:
 
 ```python
 r = eda.stats.compare(df, value="body_mass_g", group="species")
 print(r.values["sentence"])
-# One-way ANOVA: statistic = 344, p < 0.001 → a significant difference at α = 0.05.
+# Welch's ANOVA: statistic = 318, p < 0.001 → a significant difference at α = 0.05.
 # Effect size η² = 0.67 (large).
 
-r.table("pairwise")         # Tukey comparisons between every pair of species
+r.table("pairwise")         # Games-Howell comparisons between every pair of species
 r.table("assumptions")      # normality (Shapiro-Wilk) and equal variances (Levene)
 r.figure("pairwise").show() # confidence intervals of the differences
 ```
 
-Use `test="nonparametric"` for Mann-Whitney or Kruskal-Wallis.
+These tests do not assume equal variances; `equal_var=True` gives Student's t-test, the
+classic one-way ANOVA and Tukey. Use `test="rank"` for Mann-Whitney or Kruskal-Wallis.
+
+**The same patients, twice?** `paired` compares each one with itself. `levels` sets the order,
+first minus second:
+
+```python
+r = eda.stats.paired(trial, "score", group="when", pair="patient", levels=("after", "before"))
+r.table("summary")          # mean difference, interval, effect size
+```
+
+**Weekdays against weekends?** Hourly values depend on each other, so a t-test on the rows would
+be far too sure. Give `date` instead: each week becomes one difference, and the interval comes from
+resampling blocks of 4 weeks. It takes several columns:
+
+```python
+r = eda.stats.paired(air, ["north", "south"], date="time", min_per_day=18)
+r.figure("intervals").show()
+```
+
+`time` must hold dates (`pd.to_datetime`), and `min_per_day` leaves out days with few values.
 
 **Are two categories related?** A chi-square test, with the residuals showing
 which cells drive it:

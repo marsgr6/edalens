@@ -86,6 +86,7 @@ from edalens.utils.plot_utils import (
     step_histogram_frame,
     waterfall_figure,
     waterfall_frame,
+    free_name,
 )
 
 __all__ = [
@@ -653,8 +654,9 @@ def bars(
             row_labels = date_labels(summary[var_x], group)
             category_orders[var_x] = list(dict.fromkeys(row_labels))
             summary[var_x] = row_labels
+        value = free_name("value", [var_x, hue, facet_col, facet_row])
         table = summary.pivot_table(
-            index=var_x, columns=hue, values="value", aggfunc="sum", observed=True
+            index=var_x, columns=hue, values=value, aggfunc="sum", observed=True
         )
         for axis_name, var in (("index", var_x), ("columns", hue)):
             if var in category_orders:
@@ -1246,7 +1248,8 @@ def catplot(
             # From the whole data, so a panel without a category keeps the others in place.
             ticks = levels(places)
             places = places.map({v: i for i, v in enumerate(ticks)}).astype(float)
-        plot_data = plot_data.assign(_place=jittered_values(places, 0.3, rng))
+        place = free_name("_place", plot_data.columns)
+        plot_data = plot_data.assign(**{place: jittered_values(places, 0.3, rng)})
 
     if faceted or sized:
         col_vals = levels(plot_data[col]) if col != "None" else [None]
@@ -1294,7 +1297,7 @@ def catplot(
                     if subset.empty:
                         continue
                     scatter = go.Scatter(
-                        x=subset["_place"] if jittered else subset[var_x],
+                        x=subset[place] if jittered else subset[var_x],
                         y=subset[var_y],
                         mode="markers",
                         name=str(hue_val) if hue_val else "Points",
@@ -1428,10 +1431,11 @@ def histogram(
             stacked=multiple == "stack",
             common_norm=common_norm,
         )
+        height = free_name("value", [var_x, hue_used, facet_col, facet_row])
         fig = px.line(
             steps,
             x=var_x,
-            y="value",
+            y=height,
             color=hue_used,
             line_shape="hv",
             facet_col=facet_col,
@@ -1440,7 +1444,7 @@ def histogram(
             color_discrete_sequence=PALETTE_,
             width=800,
             height=600,
-            labels={"value": stat.capitalize()},
+            labels={height: stat.capitalize()},
             title=f"Step histogram of {var_x}",
         )
         fig.update_traces(line_width=2)
@@ -1454,13 +1458,14 @@ def histogram(
     elif common_norm:
         # Plotly's histnorm normalizes each color alone; weights normalize per panel instead.
         facets = (facet_col, facet_row)
-        plot_data["_weight"], edges = histogram_weights(
+        weight = free_name("_weight", plot_data.columns)
+        plot_data[weight], edges = histogram_weights(
             plot_data, var_x, facets, stat, cumulative
         )
         fig = px.histogram(
             plot_data,
             x=var_x,
-            y="_weight",
+            y=weight,
             histfunc="sum",
             color=hue_used,
             facet_col=facets[0],
@@ -1470,7 +1475,7 @@ def histogram(
             color_discrete_sequence=PALETTE_,
             width=800,
             height=600,
-            labels={"_weight": stat.capitalize()},
+            labels={weight: stat.capitalize()},
         )
         if edges is not None:
             fig.update_traces(
@@ -2239,12 +2244,12 @@ def scatter(
                 plot_data[size] = plot_data[size].abs()
             if size_scale == "Min-Max Normalize":
                 low, high = plot_data[size].min(), plot_data[size].max()
-                plot_data["size_for_plot"] = (
+                size_param = free_name("size_for_plot", plot_data.columns)
+                plot_data[size_param] = (
                     10 + 40 * (plot_data[size] - low) / (high - low)
                     if high > low
                     else 30
                 )
-                size_param = "size_for_plot"
             else:
                 size_param = size
     kwargs = dict(
@@ -2265,9 +2270,16 @@ def scatter(
         kwargs["facet_col"] = facet_col
     if facet_row:
         kwargs["facet_row"] = facet_row
-    kwargs["size"] = (
-        size_param if size_param is not None else np.full(len(plot_data), 1)
-    )
+    if size_param is None:
+        # One size for all. Plotly refuses a list for "size" beside a column of that name.
+        one_size = np.full(len(plot_data), 1)
+        if "size" in plot_data.columns:
+            size_param = free_name("size_for_plot", plot_data.columns)
+            kwargs["data_frame"] = plot_data.assign(**{size_param: one_size})
+            kwargs["labels"] = {size_param: "size"}
+        else:
+            size_param = one_size
+    kwargs["size"] = size_param
     kwargs["size_max"] = size_max
     # A density margin starts as a histogram (Plotly Express lays out the panels), then
     # each histogram becomes a curve.
@@ -3433,6 +3445,8 @@ def lineplot(
             levels(plot_data[style_used]) if style_used else [None]
         )
     }
+    keys = [k for k in (*line_keys, *panel_keys) if k != var_y] + [var_x]
+    value, lower, upper = (free_name(n, keys) for n in ("value", "lower", "upper"))
     seen = set()
     for i_row, row_val in enumerate(facet_row_vals):
         for i_col, col_val in enumerate(facet_col_vals):
@@ -3455,13 +3469,13 @@ def lineplot(
                     dash=dash_map[values.get(style_used)],
                     width=widths.get(combo, 2),
                 )
-                has_spread = interval_ != "None" and sub["lower"].notna().any()
+                has_spread = interval_ != "None" and sub[lower].notna().any()
                 if has_spread and interval_style == "Band":
-                    band = sub.dropna(subset=["lower", "upper"])
+                    band = sub.dropna(subset=[lower, upper])
                     fig.add_trace(
                         go.Scatter(
                             x=pd.concat([band[var_x], band[var_x][::-1]]),
-                            y=pd.concat([band["upper"], band["lower"][::-1]]),
+                            y=pd.concat([band[upper], band[lower][::-1]]),
                             fill="toself",
                             fillcolor=_rgba(color_, 0.2),
                             line=dict(width=0),
@@ -3475,7 +3489,7 @@ def lineplot(
                     )
                 scatter_kwargs = dict(
                     x=sub[var_x],
-                    y=sub["value"],
+                    y=sub[value],
                     mode="lines" + ("+markers" if markers else ""),
                     name=name,
                     legendgroup=name,
@@ -3487,8 +3501,8 @@ def lineplot(
                     scatter_kwargs["error_y"] = dict(
                         type="data",
                         symmetric=False,
-                        array=sub["upper"] - sub["value"],
-                        arrayminus=sub["value"] - sub["lower"],
+                        array=sub[upper] - sub[value],
+                        arrayminus=sub[value] - sub[lower],
                         thickness=1.5,
                         width=5,
                         color=color_,

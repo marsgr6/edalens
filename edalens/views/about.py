@@ -209,7 +209,7 @@ def about():
 
 - **Statistics**
   - Summary table per column (missing, unique, mean, median, SD, skew, outliers) and duplicate rows.
-  - Group comparisons: t-test/ANOVA or Mann-Whitney/Kruskal-Wallis with effect sizes; chi-square with Cramér's V.
+  - Group comparisons: Welch's t-test/ANOVA or Mann-Whitney/Kruskal-Wallis with effect sizes; chi-square with Cramér's V; paired measurements; weekdays and weekends.
   - Pearson, Spearman and Kendall correlations with p-values; outlier view with an option to exclude rows.
 
 - **Data Requirements**:

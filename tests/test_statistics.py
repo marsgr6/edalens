@@ -50,7 +50,7 @@ def test_duplicates_are_found_and_removed():
     [
         (["a", "c"], stats.PARAMETRIC, "Welch's t-test"),
         (["a", "c"], stats.NONPARAMETRIC, "Mann-Whitney U"),
-        (["a", "b", "c"], stats.PARAMETRIC, "One-way ANOVA"),
+        (["a", "b", "c"], stats.PARAMETRIC, "Welch's ANOVA"),
         (["a", "b", "c"], stats.NONPARAMETRIC, "Kruskal-Wallis H"),
     ],
 )

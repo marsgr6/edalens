@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from edalens.result import EDALensError, Note, Result
+from edalens.utils.paired import correlated
 from edalens.utils import forecasting
 from edalens.utils import ts_figures as figs
 from edalens.utils.data_processing import date_columns, guess_dayfirst, parse_dates
@@ -583,7 +584,9 @@ def _correlogram(values: pd.Series, col: str):
 
     n = len(values)
     lags = max(1, min(int(np.ceil(10 * np.log10(max(n, 2)))), n - 1))
-    acf_values, acf_ci = acf(values, nlags=lags, alpha=0.05, fft=False)
+    acf_values, acf_ci = acf(
+        values, nlags=lags, alpha=0.05, fft=n > 2000
+    )  # Without fft, n² steps.
     pacf_lags = max(1, min(lags, n // 2 - 1))
     pacf_values, pacf_ci = pacf(values, nlags=pacf_lags, alpha=0.05, method="ywm")
     fig = figs.correlogram_figure(
@@ -1321,7 +1324,7 @@ def trend(
         layout=layout,
         same_y=same_y,
     )
-    fits, rows, shown, removed_by = {}, [], {}, {}
+    fits, rows, shown, removed_by, linked = {}, [], {}, {}, []
     skipped_all: dict = {}
     for col in s.variables:
         values = s.data[col]
@@ -1341,6 +1344,9 @@ def trend(
             result.note("warning", f"{col}: {exc}", "trend_failed")
             continue
         fits[col] = fitted
+        r = correlated((fitted["observed"] - fitted["linear"]).to_numpy(float))
+        if r is not None:
+            linked.append(f"{col} (r = {r:.2f})")
         if "quadratic" not in trends:
             summary.pop("R² (quadratic)")
         extra = {}
@@ -1355,6 +1361,14 @@ def trend(
             f"The {forecasting.SEASONS[cycle]} cycle was not removed from "
             f"{', '.join(cols)}: {why}.",
             "seasonality_skipped",
+        )
+    if linked:
+        result.note(
+            "info",
+            "Around the straight line, each value is correlated with the next one in "
+            f"{', '.join(linked)}. The slope's p-value takes them as independent, so it is "
+            "smaller than it should be.",
+            "autocorrelated",
         )
     result.tables["summary"] = pd.DataFrame(rows)
     result.values["fits"] = fits

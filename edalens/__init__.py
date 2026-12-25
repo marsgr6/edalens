@@ -13,6 +13,7 @@ Charts saved in the app's Report page come back with ``app.report()`` (an ``edal
 
 The analyses also run as plain functions, with no server: ``edalens.viz`` (plots),
 ``edalens.stats`` (statistics) and ``edalens.ts`` (time series); each returns an ``edalens.Result``.
+``edalens.clean(data, steps)`` repeats the app's cleaning steps.
 ``edalens.interact(tool, df)`` adds notebook controls (needs ipywidgets).
 """
 
@@ -42,6 +43,7 @@ __all__ = [
     "__version__",
     "EDALensError",
     "Result",
+    "clean",
     "interact",
     "stats",
     "tools",
@@ -56,6 +58,7 @@ _LAZY = {  # Loaded on first use, so `import edalens` stays light.
     "tools": ("edalens.tools", None),
     "widgets": ("edalens.widgets", None),
     "interact": ("edalens.widgets", "interact"),
+    "clean": ("edalens.cleaning", "clean"),
     "Result": ("edalens.result", "Result"),
     "EDALensError": ("edalens.result", "EDALensError"),
 }

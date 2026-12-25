@@ -3,6 +3,51 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## Unreleased
+
+Python code from the app:
+
+- **The code starts from the raw data** and repeats the cleaning steps, with the new
+  `eda.clean(data, steps)`. Before, it read the downloaded CSV, which does not keep types: after
+  making numbers categorical, recoding a label to "NA" or "None", ordering categories, binning or
+  parsing dates, the code could draw another chart or stop. The Plotly code still reads the
+  downloaded CSV, now with its types written in.
+
+Paired comparisons:
+
+- New: `eda.stats.paired` compares two related measurements (before and after, for the same
+  patient), or the weekdays and weekends of each week, for one or several columns. The interval is
+  that of the paired t-test, or a block bootstrap for differences that follow each other in time.
+  In the app: Statistics, Compare groups, "Paired measurements" and "Weekdays and weekends".
+
+Comparing groups:
+
+- **Changed default**: three or more groups are compared with Welch's ANOVA and Games-Howell, which
+  do not assume equal variances, as two groups already were. `equal_var=True` ("Assume equal
+  variances" in the app) gives the classic one-way ANOVA with Tukey, or Student's t-test for two
+  groups, and a note appears if Levene's test disagrees.
+- A test that cannot be computed (infinite values, no variation) says so and why. Before, it read
+  "no significant difference". `values["significant"]` is then `None`.
+- Pairwise comparisons: "Significant" follows the adjusted p-value. Before, the rank-based method
+  used its wider interval, so the two could disagree.
+- The rank-biserial correlation has the sign of Cohen's d: positive when the first group is higher.
+  The result names the higher group.
+- Comparing more than 40 groups no longer stops with an error.
+- A negative ε² is "negligible", not "medium".
+
+Time series:
+
+- `eda.ts.trend` returns a note when the values around the line are correlated, because the slope's
+  p-value is then too small. Before, only the app mentioned it.
+- Decomposing long series is much faster: the autocorrelation chart no longer computes lags that it
+  does not show.
+
+Charts:
+
+- Columns can have any name. Before, `size` stopped the scatter plot; `value` (the name that Melt
+  gives) stopped bars and lines, as did `mean`, `std` and `count` for lines; and `error`, `lower`,
+  `upper` and `value` could draw a wrong chart in bars, lines and step histograms.
+
 ## 0.5.13 (2026-12-24)
 
 Charts that did not read well, mostly once saved as PDF:

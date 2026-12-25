@@ -9,7 +9,7 @@ from edalens.result import EDALensError
 from edalens.utils import fitting, keep, stats
 from edalens.utils.data_processing import OperationError, run_operation
 from edalens.utils.apicode import LOAD_PROCESSED, ApiCode, Source, call, literal, result_code
-from edalens.utils.ui import code_expander, plotly_chart, report, reset_buttons, show_notes, start_charts
+from edalens.utils.ui import code_expander, plotly_chart, report, reset_buttons, show_notes, start_charts, with_session_data
 
 MAX_CRAMER_LEVELS = 50  # Categorical columns with more levels are left out of Cramér's V.
 FLAGGED_ROWS_SHOWN = 500
@@ -23,6 +23,7 @@ def _add_table(frame: pd.DataFrame, title: str, note: str = "", api=None) -> Non
 
 def _table_to_report(frame: pd.DataFrame, title: str, key: str, note: str = "", api=None) -> None:
     """"Add table to report" and, with ``api``, the table's Python code."""
+    api = with_session_data(api)
     st.button("➕ Add table to report", key=key, type="tertiary", on_click=_add_table,
               args=(frame, title, note, api))
     code_expander(api, title, key)
@@ -86,15 +87,86 @@ def _summary(df: pd.DataFrame) -> None:
 
 def _verdict(result) -> None:
     """A test's sentence (green when significant) and its notes."""
-    (st.success if result.values["significant"] else st.info)(result.values["sentence"])
-    show_notes([n for n in result.notes if n.code == "test_note"])
+    found = result.values["significant"]  # None: the test could not be computed.
+    (st.warning if found is None else st.success if found else st.info)(result.values["sentence"])
+    show_notes([n for n in result.notes if n.code in ("test_note", "unequal_variances")])
+
+
+PAIRED, WEEKDAYS = "Paired measurements", "Weekdays and weekends"
+
+
+def _paired(df: pd.DataFrame, numeric: list, categorical: list, weekdays: bool) -> None:
+    """Differences within pairs, or between the weekdays and the weekend of each week."""
+    if not numeric:
+        st.info("This needs a numeric column (set types on the Load data page).")
+        return
+    values = st.multiselect("Numeric columns", numeric, default=_measures(df, numeric)[:1], key="stats_paired_values")
+    left, mid, right = st.columns(3)
+    if weekdays:
+        dates = [c for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c])]
+        if not dates:
+            st.info("This needs a column of dates: use **Parse dates** on the Load data page.")
+            return
+        options = {
+            "date": left.selectbox("Dates", dates, key="stats_paired_date"),
+            "min_per_day": int(mid.number_input(
+                "Values needed per day", 1, 1440, 1, key="stats_paired_min",
+                help="Days with fewer values are left out. For hourly data, 18 keeps days that are 75% complete.")),
+        }
+        st.caption("Each week gives one difference: the mean of its weekdays minus the mean of its weekend. A week "
+                   "counts if it has at least 4 weekdays and both weekend days.")
+    else:
+        groups = [c for c in categorical if df[c].nunique() > 1]
+        if not groups:
+            st.info("This needs a categorical column with the two conditions (set types on the Load data page).")
+            return
+        group = left.selectbox("Conditions", groups, key="stats_paired_group",
+                               index=next((i for i, c in enumerate(groups) if df[c].nunique() == 2), 0))
+        others = [c for c in df.columns if c != group and c not in values]
+        if not others:
+            st.info("This needs another column, which says which rows belong together.")
+            return
+        pair = mid.selectbox("Rows belong together by", others, key="stats_paired_pair",
+                             index=next((i for i, c in enumerate(others) if stats.looks_like_id(df[c])), 0),
+                             help="What the two conditions share, such as the patient, the student or the date.")
+        found = tools.pair_levels(df, group)
+        first = left.selectbox("First", found, key=f"stats_paired_first_{group}")
+        second = mid.selectbox("minus second", [v for v in found if v != first], key=f"stats_paired_second_{group}")
+        options = {"group": group, "pair": pair, "levels": (first, second)}
+    block = right.number_input(
+        "Weeks per block" if weekdays else "Pairs per block", 1, 52, 4 if weekdays else 1,
+        key=f"stats_paired_block_{weekdays}",
+        help="1: the paired t-test, which takes the differences as independent. More: a block bootstrap, for "
+             "differences that follow each other in time and may be alike.")
+    confidence = right.selectbox("Confidence", CONFIDENCE_LEVELS, index=1, format_func="{:.0%}".format,
+                                 key="stats_paired_conf")
+    if not values:
+        st.info("Pick at least one numeric column.")
+        return
+    try:
+        result = tools.paired(df, values, **options, block=int(block), confidence=confidence)
+    except EDALensError as exc:
+        st.warning(str(exc))
+        return
+    if len(values) == 1:
+        found = result.values["significant"]
+        (st.warning if found is None else st.success if found else st.info)(result.values["sentence"])
+    show_notes(result.notes)
+    table = result.table("summary")
+    st.dataframe(table, hide_index=True, column_config=_numbers(table))
+    _table_to_report(table, result.title, "stats_paired_report",
+                     f"{result.values['method']}, {confidence:.0%} intervals.", _tab(result, "summary"))
+    _fig(result, "intervals")
+    st.caption("Orange: the interval leaves out zero. Effect size dz: the mean difference divided by the standard "
+               "deviation of the differences.")
+    _fig(result, "differences")
 
 
 PAIRWISE_IDS = dict(zip(stats.PAIRWISE_METHODS, ("tukey", "games-howell", "rank-pairs")))
 
 
 def _compare(df: pd.DataFrame, numeric: list, categorical: list) -> None:
-    kind = st.radio("Compare", ["A numeric column across groups", "Two categorical columns"], horizontal=True,
+    kind = st.radio("Compare", ["A numeric column across groups", "Two categorical columns", PAIRED, WEEKDAYS], horizontal=True,
                     key="stats_compare_kind")
     if kind.startswith("A numeric"):
         if not numeric or not categorical:
@@ -106,19 +178,23 @@ def _compare(df: pd.DataFrame, numeric: list, categorical: list) -> None:
         test = test_col.radio("Test", stats.GROUP_TESTS, key="stats_test",
                               help="Parametric tests compare means and assume roughly normal data; rank-based "
                                    "tests compare distributions and suit skewed data or outliers.")
+        equal_var = test == stats.PARAMETRIC and test_col.checkbox(
+            "Assume equal variances", key="stats_equal_var",
+            help="Off: Welch's tests, which hold whether or not the groups vary equally. "
+                 "On: Student's t-test and the classic one-way ANOVA.")
         top = st.container()  # The test's results, drawn once the pairwise options below are known.
         st.markdown("#### Pairwise comparisons")
         p_left, p_right = st.columns([2, 1])
-        default = 2 if test == stats.NONPARAMETRIC else 0
+        default = 2 if test == stats.NONPARAMETRIC else 0 if equal_var else 1
         method = p_left.selectbox("Method", stats.PAIRWISE_METHODS, index=default,
-                                  key=f"stats_pairwise_method_{test}",
+                                  key=f"stats_pairwise_method_{test}{'_equal' if equal_var else ''}",
                                   help="Tukey HSD: means, equal variances. Games-Howell: means, no equal-variance "
                                        "assumption. Mann-Whitney: medians/ranks, Holm-adjusted p-values and "
                                        "Hodges-Lehmann shifts. All intervals hold together at the chosen level.")
         confidence = p_right.selectbox("Confidence", CONFIDENCE_LEVELS, index=1, format_func="{:.0%}".format,
                                        key="stats_pairwise_conf")
         try:
-            result = tools.compare(df, value, group, test="parametric" if test == stats.PARAMETRIC else "rank",
+            result = tools.compare(df, value, group, test="parametric" if test == stats.PARAMETRIC else "rank", equal_var=equal_var,
                                    posthoc=PAIRWISE_IDS[method], confidence=confidence)
         except EDALensError as exc:
             top.warning(str(exc))
@@ -133,14 +209,19 @@ def _compare(df: pd.DataFrame, numeric: list, categorical: list) -> None:
         if "pairwise" in result.tables:
             table = result.table("pairwise")
             _fig(result, "pairwise")
-            st.caption("If an interval does not contain zero, the two groups differ significantly "
-                       "(orange); each difference is the first group minus the second.")
+            st.caption("Orange: the two groups differ significantly (by the adjusted p-value). Each difference "
+                       "is the first group minus the second."
+                       + (" The intervals are more cautious than the p-values, so an orange one can just reach zero."
+                          if method == stats.RANK_PAIRS else ""))
             st.dataframe(table, hide_index=True, column_config=_numbers(table))
             _table_to_report(table, f"Pairwise comparisons of {value} by {group}", "stats_pairwise_report",
                              f"{method}, {confidence:.0%} simultaneous intervals.", _tab(result, "pairwise"))
         else:
             show_notes([n for n in result.notes if n.code == "pairwise_failed"])
         _assumptions(result)
+        return
+    if kind in (PAIRED, WEEKDAYS):
+        _paired(df, numeric, categorical, kind == WEEKDAYS)
         return
     if len(categorical) < 2:
         st.info("This needs two categorical columns.")

@@ -18,9 +18,11 @@ from typing import Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
+from scipy import stats as sps
 
 from edalens.result import EDALensError, Result
 from edalens.utils import fitting
+from edalens.utils import paired as pairing
 from edalens.utils import stats as core
 from edalens.utils import stats_figures as figs
 from edalens.utils.pca import biplot_figure, loadings_figure, scree_figure
@@ -29,6 +31,7 @@ from edalens.utils.pca import pca as fit_pca
 __all__ = [
     "summary",
     "compare",
+    "paired",
     "association",
     "correlations",
     "cramers_v",
@@ -134,15 +137,20 @@ def compare(
     group: str,
     *,
     test: str = "parametric",
+    equal_var: bool = False,
     posthoc: Optional[str] = "auto",
     confidence: float = 0.95,
     assumptions: bool = True,
 ) -> Result:
     """Does numeric ``value`` differ across the levels of ``group``?
 
-    ``test``: "parametric" (Welch's t-test / ANOVA) or "rank" (Mann-Whitney /
-    Kruskal-Wallis). ``posthoc``: pairwise comparisons, "tukey", "games-howell",
-    "rank-pairs", "auto" (Tukey, or rank pairs for a rank test) or None.
+    ``test``: "parametric" (Welch's t-test / Welch's ANOVA) or "rank" (Mann-Whitney /
+    Kruskal-Wallis). ``equal_var=True``: Student's t-test / the classic one-way ANOVA,
+    which assume equal variances. ``posthoc``: pairwise comparisons, "tukey",
+    "games-howell", "rank-pairs", "auto" (Games-Howell; Tukey with ``equal_var``; rank
+    pairs for a rank test) or None. With two groups, a positive effect size means that
+    the first one is higher. ``values["significant"]`` is None when the test could not
+    be computed; ``values["sentence"]`` says why.
     ``assumptions``: normality per group and Levene's test, with QQ plots.
     """
     df = _frame(data)
@@ -150,7 +158,9 @@ def compare(
     _column(df, group, "groups")
     test = _choice("test", test, TESTS)
     if posthoc == "auto":
-        posthoc = "rank-pairs" if test == "rank" else "tukey"
+        posthoc = (
+            "rank-pairs" if test == "rank" else "tukey" if equal_var else "games-howell"
+        )
     if posthoc is not None:
         posthoc = _choice("posthoc", posthoc, POSTHOC)
     result = Result(
@@ -160,13 +170,16 @@ def compare(
             value=value,
             group=group,
             test=test,
+            equal_var=equal_var,
             posthoc=posthoc,
             confidence=confidence,
             assumptions=assumptions,
         ),
     )
     try:
-        outcome = core.compare_groups(df, value, group, TESTS[test])
+        outcome = core.compare_groups(
+            df, value, group, TESTS[test], equal_var=equal_var
+        )
     except ValueError as exc:
         raise _wrap(exc) from exc
     result.values.update(
@@ -203,10 +216,275 @@ def compare(
                 levene_p=levene_p,
                 all_normal=bool(table["Looks normal"].all()),
             )
+            assumed = [
+                name
+                for name, used in (
+                    (outcome.test, equal_var and test == "parametric"),
+                    ("Tukey HSD", posthoc == "tukey"),
+                )
+                if used
+            ]
+            if assumed and levene_p < core.ALPHA:
+                result.note(
+                    "warning",
+                    f"{' and '.join(assumed)} assume{'s' if len(assumed) == 1 else ''} equal variances, "
+                    f"but Levene's test finds different ones ({core.format_p(levene_p)}). "
+                    "Prefer equal_var=False with Games-Howell, or the rank-based test.",
+                    "unequal_variances",
+                )
             result.figures["qq"] = figs.qq_grid_figure(
                 core.group_samples(df, value, group, min_size=3), value
             )
     return result
+
+
+def pair_levels(df: pd.DataFrame, group: str) -> list:
+    """The groups found in a column, as text, in their own order."""
+    column = df[group]
+    if isinstance(column.dtype, pd.CategoricalDtype):
+        found = [str(v) for v in column.cat.categories if (column == v).any()]
+    else:
+        found = [str(v) for v in sorted(column.dropna().unique(), key=str)]
+    return found
+
+
+def _pair_levels(df: pd.DataFrame, group: str, levels) -> tuple:
+    """The two levels to subtract: the ones given, or the column's own two."""
+    found = pair_levels(df, group)
+    if levels is None:
+        if len(found) != 2:
+            raise EDALensError(
+                f"A paired comparison needs two groups, but {group!r} has {len(found)}; "
+                "choose two with levels=(first, second)."
+            )
+        return tuple(found)
+    chosen = tuple(str(v) for v in levels)
+    if len(chosen) != 2 or chosen[0] == chosen[1]:
+        raise EDALensError("levels must be two different groups: (first, second).")
+    for level in chosen:
+        if level not in found:
+            raise EDALensError(
+                f"No group {level!r} in {group!r}; choose from: {', '.join(found[:20])}."
+            )
+    return chosen
+
+
+def paired(
+    data: pd.DataFrame,
+    values: Union[str, Sequence[str], None] = None,
+    group: Optional[str] = None,
+    pair: Optional[str] = None,
+    *,
+    levels: Optional[Sequence[str]] = None,
+    date: Optional[str] = None,
+    min_per_day: int = 1,
+    block: Optional[int] = None,
+    confidence: float = 0.95,
+    repeats: int = 10_000,
+    seed: int = 0,
+) -> Result:
+    """Do two related measurements differ? The mean of the differences within pairs, with an
+    interval, for one or several numeric columns (``values``).
+
+    **Pairs**: ``group`` has the two conditions ("before", "after") and ``pair`` what they
+    share (the patient). ``levels=(first, second)`` sets the order: first minus second.
+
+    **Weekdays against weekends**: give ``date``, a date column, instead. Values become daily
+    means, for days with at least ``min_per_day`` values, and each week gives one difference,
+    its weekday mean minus its weekend mean, if it has at least 4 weekdays and both weekend
+    days. So hourly values, which depend on each other, are not counted as separate evidence.
+
+    ``block``: 1 is the paired t-test, which takes the pairs as independent. Above 1, the
+    interval comes from a moving-block bootstrap that draws runs of ``block`` consecutive
+    pairs (``repeats`` times, with ``seed``), for pairs that follow each other in time. None:
+    4 weeks with ``date``, otherwise 1.
+    """
+    df = _frame(data)
+    if date is not None and (group is not None or pair is not None):
+        raise EDALensError("Give group and pair, or date, not both.")
+    if date is None and group is None:
+        raise EDALensError(
+            "Give group and pair (two conditions per pair), or date (weekdays against weekends)."
+        )
+    if date is None and pair is None:
+        raise EDALensError(
+            "Give pair: the column that says which rows belong together."
+        )
+    columns = _columns(df, values, "values")
+    if not columns:
+        raise EDALensError("Choose at least one numeric column.")
+    if date is not None:
+        _column(df, date, "dates")
+        if not pd.api.types.is_datetime64_any_dtype(df[date]):
+            raise EDALensError(
+                f"{date!r} does not hold dates yet; convert it with pd.to_datetime."
+            )
+        levels = (pairing.WEEKDAY, pairing.WEEKEND)
+        block = pairing.WEEKS_PER_BLOCK if block is None else block
+    else:
+        _column(df, group, "groups")
+        _column(df, pair, "pairs")
+        if group == pair:
+            raise EDALensError("group and pair must be two different columns.")
+        levels = _pair_levels(df, group, levels)
+        block = 1 if block is None else block
+    block, min_per_day, repeats = int(block), int(min_per_day), int(repeats)
+    if block < 1:
+        raise EDALensError("block must be at least 1.")
+    if repeats < 100:
+        raise EDALensError("repeats must be at least 100.")
+    if not 0 < confidence < 1:
+        raise EDALensError("confidence must be between 0 and 1, such as 0.95.")
+
+    first, second = levels
+    unit = "weeks" if date is not None else "pairs"
+    method = "Paired t-test" if block == 1 else f"Block bootstrap ({block} {unit})"
+    result = Result(
+        "stats.paired",
+        f"{first} minus {second}",
+        params=dict(
+            values=columns,
+            group=group,
+            pair=pair,
+            levels=None if date is not None else levels,
+            date=date,
+            min_per_day=min_per_day,
+            block=block,
+            confidence=confidence,
+            repeats=repeats,
+            seed=seed,
+        ),
+    )
+    rows, differences, p_values = [], {}, {}
+    for column in columns:
+        if date is not None:
+            table, dropped = pairing.week_means(df[column], df[date], min_per_day)
+        else:
+            table, dropped = pairing.pair_means(df[column], df[group], df[pair], levels)
+        d = (table[first] - table[second]).to_numpy(float)
+        n = len(d)
+        if n < 2:
+            hint = (
+                "a week needs 4 weekdays and both weekend days, and a day at least "
+                f"min_per_day={min_per_day} values"
+                if date is not None
+                else f"a pair needs a value of {first!r} and one of {second!r}"
+            )
+            raise EDALensError(f"{column}: {n} complete {unit}, too few ({hint}).")
+        if block > n // 2:
+            raise EDALensError(
+                f"{column}: block={block} is too long for {n} {unit}; use at most {n // 2}."
+            )
+        if dropped:
+            result.note(
+                "info",
+                f"{column}: {dropped} of {n + dropped} {unit} left out, because they are not complete.",
+                "unpaired",
+            )
+        mean, sd = float(d.mean()), float(d.std(ddof=1))
+        p = low = high = float("nan")
+        if sd > 1e-12 * max(1.0, abs(mean)):  # Equal differences leave nothing to test.
+            if block == 1:
+                test = sps.ttest_1samp(d, 0)
+                interval = test.confidence_interval(confidence)
+                p, low, high = (
+                    float(test.pvalue),
+                    float(interval.low),
+                    float(interval.high),
+                )
+                r = (
+                    pairing.correlated(d)
+                    if date is not None or _ordered(df[pair])
+                    else None
+                )
+                if r is not None:
+                    result.note(
+                        "warning",
+                        f"{column}: consecutive {unit} are correlated (r = {r:.2f}), so this interval "
+                        "is too narrow. Set block above 1.",
+                        "autocorrelated",
+                    )
+            else:
+                low, high = pairing.block_interval(d, block, confidence, repeats, seed)
+                if n // block < 10:
+                    result.note(
+                        "warning",
+                        f"{column}: only {n // block} blocks of {block} {unit}, so the interval is rough.",
+                        "few_blocks",
+                    )
+        effect = mean / sd if np.isfinite(low) else float("nan")
+        differences[column], p_values[column] = pd.Series(d, table.index), p
+        rows.append(
+            {
+                "Variable": column,
+                "Pairs": n,
+                first: float(table[first].mean()),
+                second: float(table[second].mean()),
+                "Difference": mean,
+                "Lower": low,
+                "Upper": high,
+                "Effect size dz": effect,
+                "First higher %": 100 * float((d > 0).mean()),
+                "Significant": None
+                if not np.isfinite(low)
+                else bool(low > 0 or high < 0),
+            }
+        )
+    summary = pd.DataFrame(rows)
+    summary["Significant"] = summary["Significant"].astype("boolean")
+    if len(columns) > 1:
+        result.note(
+            "note",
+            f"Each interval holds at {confidence:.0%} on its own, not all of them together.",
+            "separate_intervals",
+        )
+    result.tables["summary"] = summary
+    result.tables["differences"] = pd.DataFrame(differences).rename_axis(
+        "Week of" if date is not None else pair
+    )
+    row = rows[0]
+    significant = row["Significant"]
+    if significant is None:
+        sentence = (
+            f"{columns[0]}: the test could not be computed, because every difference "
+            f"is the same ({row['Difference']:.4g})."
+        )
+    else:
+        p_text = f", {core.format_p(p_values[columns[0]])}" if block == 1 else ""
+        verdict = (
+            f"{first if row['Difference'] > 0 else second} significantly higher"
+            if significant
+            else "no significant difference"
+        )
+        sentence = (
+            f"{columns[0]}, {first} minus {second}: {row['Difference']:.3g} "
+            f"({confidence:.0%} interval {row['Lower']:.3g} to {row['Upper']:.3g}; "
+            f"{row['Pairs']} {unit}{p_text}) → {verdict}. Effect size dz = {row['Effect size dz']:.2g}. "
+            f"{method}."
+        )
+    result.values.update(
+        sentence=sentence,
+        difference=row["Difference"],
+        lower=row["Lower"],
+        upper=row["Upper"],
+        p_value=p_values[columns[0]],
+        significant=significant,
+        method=method,
+    )
+    result.figures["intervals"] = figs.paired_figure(
+        summary, f"{first} minus {second}", method, confidence
+    )
+    result.figures["differences"] = figs.differences_figure(
+        result.tables["differences"], f"{first} minus {second}", unit
+    )
+    return result
+
+
+def _ordered(column: pd.Series) -> bool:
+    """Do the pairs follow each other (dates or numbers), so that neighbours can be alike?"""
+    return pd.api.types.is_datetime64_any_dtype(
+        column
+    ) or pd.api.types.is_numeric_dtype(column)
 
 
 def association(data: pd.DataFrame, a: str, b: str) -> Result:

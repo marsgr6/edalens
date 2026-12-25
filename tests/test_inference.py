@@ -42,7 +42,7 @@ def test_every_method_gives_consistent_intervals(method):
     assert len(table) == 6
     assert ((table.Lower <= table.Difference) & (table.Difference <= table.Upper)).all()
     assert table["p-value (adj.)"].between(0, 1).all()
-    assert (table.Significant == ((table.Lower > 0) | (table.Upper < 0))).all()
+    assert (table.Significant == (table["p-value (adj.)"] < 0.05)).all()
 
 
 def test_wider_intervals_at_higher_confidence():

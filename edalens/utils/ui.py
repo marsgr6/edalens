@@ -9,9 +9,10 @@ import re
 from pathlib import Path
 import streamlit as st
 
-from edalens.utils.apicode import ApiCode, viz_code
+from edalens.utils.apicode import LOAD_PROCESSED, ApiCode, viz_code
 from edalens.utils.export import CONTEXTS, DEFAULT_CONTEXT, ExportError, figure_pdf
 from edalens.utils.report import Report
+from edalens.utils.source import PLAIN_READ, load_lines, processed_lines
 
 # Formats the chart toolbar's camera button can save (Plotly.js, in the browser).
 IMAGE_FORMATS = ("png", "svg", "jpeg", "webp")
@@ -256,6 +257,39 @@ def _supported(kwargs: dict) -> dict:
     return {k: v for k, v in kwargs.items() if k in params and k != "kwargs"}
 
 
+LOAD_LINES_KEY = "_load_lines"  # (what they were made for, eda.clean lines, plain pandas lines)
+
+
+def _load_lines() -> tuple:
+    """The lines that load this session's data, for EDALens code and for pandas-only code."""
+    state = st.session_state
+    data = state.get("filtered_df")
+    made_for = (id(data), state.get("data_version"), state.get("last_uploaded_file"))
+    if state.get(LOAD_LINES_KEY, (None,))[0] != made_for:
+        plain = processed_lines(data) if data is not None else [LOAD_PROCESSED]
+        state[LOAD_LINES_KEY] = (made_for, load_lines(state), plain)
+    return state[LOAD_LINES_KEY][1:]
+
+
+def with_session_data(api: Optional[ApiCode]) -> Optional[ApiCode]:
+    """``api`` loading the data as this session did: from the raw file, with its cleaning steps."""
+    if api is None or LOAD_PROCESSED not in api.setup:
+        return api
+    setup = [new for line in api.setup for new in (_load_lines()[0] if line == LOAD_PROCESSED else [line])]
+    return ApiCode(api.expr, setup, api.comment)
+
+
+def _code_with_session_data(code: Optional[str]) -> Optional[str]:
+    if not code:
+        return code
+    cleaned, plain = _load_lines()
+    if LOAD_PROCESSED in code:
+        return code.replace(LOAD_PROCESSED, "\n".join(cleaned))
+    if plain == [LOAD_PROCESSED]:
+        return code
+    return code.replace(PLAIN_READ, "\n".join([plain[0].split("  # ")[0], *plain[1:]]))
+
+
 def plotly_chart(fig, code=None, api: Optional[ApiCode] = None, **kwargs) -> None:
     """``st.plotly_chart`` with the chosen camera format, "Add to report" and a PDF download.
 
@@ -267,6 +301,9 @@ def plotly_chart(fig, code=None, api: Optional[ApiCode] = None, **kwargs) -> Non
     if api is None and code:
         edalens_code = code.get("EDALens") if isinstance(code, dict) else code
         api = viz_code(edalens_code) if edalens_code else None
+    api = with_session_data(api)
+    code = {k: _code_with_session_data(v) for k, v in code.items()} if isinstance(code, dict) else \
+        _code_with_session_data(code)
     if code is None and api is not None:
         code = api.script()
     image_format = st.session_state.get(IMAGE_FORMAT_KEY, "png")
@@ -304,6 +341,7 @@ def code_expander(api: Optional[ApiCode], file_name: str, key: str) -> None:
     """A "Python code" expander for a table: its ``edalens`` call and a .py download."""
     if api is None:
         return
+    api = with_session_data(api)
     with st.expander("🐍 Python code"):
         st.caption(CODE_CAPTIONS["EDALens"].replace("chart", "table"))
         code = api.script()
