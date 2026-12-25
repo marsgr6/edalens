@@ -3,7 +3,7 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
-## Unreleased
+## 0.6.0 (2026-12-25)
 
 Python code from the app:
 
