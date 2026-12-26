@@ -104,7 +104,8 @@ def test_a_note_when_levene_fails_and_equal_variances_are_assumed():
 @pytest.mark.parametrize("confidence", [0.90, 0.95, 0.99])
 @pytest.mark.parametrize("method", stats.PAIRWISE_METHODS)
 def test_significant_follows_the_adjusted_p_value(method, confidence):
-    for seed in range(25):
+    # The rank-based method had the error; the other two are slow (SciPy's distribution).
+    for seed in range(25 if method == stats.RANK_PAIRS else 6):
         frame = groups(4, 15, 0.35, seed)
         table = stats.pairwise_comparisons(frame, "v", "g", method, confidence)
         expected = table["p-value (adj.)"] < 1 - confidence

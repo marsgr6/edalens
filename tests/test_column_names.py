@@ -1,5 +1,6 @@
 """A chart does not depend on what the user's columns are called."""
 
+import functools
 import json
 
 import numpy as np
@@ -7,6 +8,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import pytest
+from scipy.stats import studentized_range
 
 import edalens as eda
 from edalens.utils import codegen
@@ -105,7 +107,11 @@ def drawn(result, name: str) -> list:
 
 
 @pytest.mark.parametrize("chart", CHARTS)
-def test_charts_do_not_depend_on_column_names(chart):
+def test_charts_do_not_depend_on_column_names(chart, monkeypatch):
+    # The values never change here, so SciPy's slow distribution is asked once for each.
+    for name in ("ppf", "sf"):
+        slow = getattr(studentized_range, name)
+        monkeypatch.setattr(studentized_range, name, functools.lru_cache(None)(slow))
     data = frame()
     problems = []
     for role in data:
