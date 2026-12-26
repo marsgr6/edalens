@@ -229,3 +229,14 @@ def test_a_module_opened_on_a_shortcut_goes_back_to_it(monkeypatch):
     app.run()
     click(app, "reset_own")
     assert app.checkbox(key="heatmap_cluster_variables").value
+
+
+def test_the_two_reset_buttons_share_a_row(monkeypatch):
+    app = page_app(monkeypatch, "visualization")
+    app.run()
+    assert not app.exception
+    rows = [
+        [b.key for c in app.sidebar.columns[i : i + 2] for b in c.button]
+        for i in range(len(app.sidebar.columns))
+    ]
+    assert ["reset_own", "reset_shared"] in rows

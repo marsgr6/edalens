@@ -335,6 +335,31 @@ def test_decomposition_has_the_four_components_and_a_correlogram():
     ]
 
 
+@pytest.mark.parametrize("method", ["statsmodels", "prophet"])
+def test_decomposition_uses_the_chosen_frequency(method):
+    index = pd.date_range("2018-01-01", "2021-12-31 23:00", freq="h")
+    hourly = pd.DataFrame(
+        {
+            "a": 20 + 5 * np.cos(2 * np.pi * (index.month - 1) / 12) + index.hour / 10,
+            "b": np.arange(len(index), dtype=float),
+        },
+        index=index,
+    )
+    hourly.iloc[100:130] = np.nan  # A gap of hours does not stop the monthly means.
+    s = ts.prepare(hourly, variables="a", freq="monthly")
+    r = ts.decompose(s, method=method)
+    components = r.table("components")
+    assert list(components.index) == list(s.data.index) and len(components) == 48
+    if method == "statsmodels":
+        assert components["observed"].tolist() == s.data["a"].tolist()
+        assert components["seasonal"].idxmax().month == 1
+        assert components["seasonal"].idxmin().month == 7
+        assert r.table("correlogram").loc[12, "ACF"] > 0.5
+    # A variable that was not prepared is summarized in the same way.
+    other = ts.decompose(s, variable="b", method=method).table("components")
+    assert len(other) == 48
+
+
 # -- Result --------------------------------------------------------------------------------
 def test_result_access_by_name_lists_the_choices():
     r = ts.plot(three_series(), variables=["a", "b"], layout="separate")

@@ -516,12 +516,13 @@ def decompose(
     """Seasonal decomposition of one variable (``variable`` or the first), with its ACF and PACF.
 
     ``method``: "statsmodels" (additive, seasons of ``period`` points) or "prophet"
-    (trend plus yearly, weekly and daily seasonalities). Uses the dates as recorded.
+    (trend plus yearly, weekly and daily seasonalities). Uses the prepared series, so
+    ``period`` counts its points: 12 is a year of months with ``freq="monthly"``.
     """
     s = _series(series, prepare_kwargs)
     method = _choice("method", method, ("statsmodels", "prophet"))
     col = _variable(s, variable)
-    values = _span(s.raw[col])  # Its own dates only.
+    values = _span(s.select(col).data[col])  # Its own dates only.
     result = _base(
         "decompose",
         f"Seasonal Decomposition of {col}",

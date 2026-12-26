@@ -236,6 +236,38 @@ def test_distribution_calculator_with_typed_parameters():
     assert float(model.value) == pytest.approx(sps.poisson(2).cdf(2), abs=1e-4)
 
 
+def test_fitted_curves_follow_the_kind_of_data():
+    app = stats_app(TIPS)
+    app.run()
+    app.radio(key="stats_section").set_value("Distributions")
+    app.run()
+
+    def shown():
+        picker = app.multiselect(key="stats_fit_shown")
+        assert not app.exception and set(picker.value) <= set(picker.options)
+        return picker.value
+
+    assert len(shown()) == 3
+    app.selectbox(key="stats_fit_column").set_value("size")  # Counts: other distributions.
+    app.run()
+    assert shown() == list(app.multiselect(key="stats_fit_shown").options)[:3]
+    app.multiselect(key="stats_fit_shown").set_value(["Poisson"])
+    app.run()
+    app.selectbox(key="stats_prob_dist").set_value("Poisson")  # Another control keeps the choice.
+    app.run()
+    assert shown() == ["Poisson"]
+    app.multiselect(key="stats_fit_shown").set_value([])  # No curves, when the user removes them.
+    app.run()
+    app.selectbox(key="stats_prob_dist").set_value("Binomial")
+    app.run()
+    assert shown() == []
+    app.multiselect(key="stats_fit_shown").set_value(["Poisson"])
+    app.run()
+    app.multiselect(key="stats_fit_discrete").set_value(["Geometric"])
+    app.run()
+    assert shown() == ["Geometric"]
+
+
 def test_pca_default_skips_row_numbers():
     app = stats_app(IRIS.assign(rowid=range(1, len(IRIS) + 1)))
     app.run()

@@ -474,8 +474,13 @@ def _distributions(df: pd.DataFrame, numeric: list, categorical: list) -> None:
 
     ordered = result.values["fits"]
     by_name = {f.name: f for f in ordered}
-    shown = st.multiselect("Show in the plots", list(table["Distribution"]), default=list(table["Distribution"][:3]),
-                           key="stats_fit_shown")
+    fitted = list(table["Distribution"])
+    # Counts and measurements have other distributions: keep the choices still in the list, or the best three.
+    held = st.session_state.get("stats_fit_shown")
+    kept = [name for name in held or [] if name in fitted]
+    if held is None or kept != list(held):
+        st.session_state["stats_fit_shown"] = kept or fitted[:3]
+    shown = st.multiselect("Show in the plots", fitted, key="stats_fit_shown")
     shown_fits = [by_name[n] for n in shown]
     show = 3 if shown == list(table["Distribution"][:3]) else shown
     # The plots follow the choices made here, with the tool's own figure builders.

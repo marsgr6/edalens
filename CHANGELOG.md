@@ -3,6 +3,14 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## Unreleased
+
+- Fixed: the seasonal decomposition and its ACF and PACF ignored the summarization frequency and
+  always used the values as recorded. With "Monthly" they now use the monthly values, in the app and
+  in `eda.ts.decompose`.
+- Fixed: fitting distributions to counts showed no curves until they were chosen in "Show in the plots".
+- The two reset buttons of the sidebar are on one row: "↺ Reset plot" and "↺ Reset shared".
+
 ## 0.6.1 (2026-12-26)
 
 - New ridge style, "Overlapping lines" (`eda.viz.ridges(..., style="overlap")`): the rows sit close
