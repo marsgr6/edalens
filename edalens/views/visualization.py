@@ -619,16 +619,37 @@ def visualization(plots=None):
                 hue = global_hue
 
                 cat_cols = text_columns(data, include_bool=True)
-                only_numeric = len(cat_cols) == 0 or not var_y
                 no_hue, orders, selected_columns = False, {}, None
+                overlap_options = {}
 
                 with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
-                    height = st.slider("Height (each row)", 5, 500, 200, 5)
+                    style = st.radio("Style", list(viz.RIDGE_STYLE_IDS.values()), horizontal=True,
+                                     help="Overlapping lines puts the rows close together in one panel, each hiding "
+                                          "the ones behind it, like the plot of the pulsar CP 1919.")
+                    overlap = style == viz.RIDGE_STYLE_IDS["overlap"]
+                    only_numeric = not var_y or (len(cat_cols) == 0 and not overlap)
+                    height = 200
+                    if overlap:
+                        if var_y:
+                            means = {f"Mean of {c}": c for c in numeric_cols if c not in (var_x, var_y)}
+                            measure = st.selectbox(
+                                "Height of the lines", ["Density of X", *means],
+                                help="A density shows how often each X value occurs. The mean of a column draws one "
+                                     "profile per row, e.g. X = hour and Y = month.")
+                            if measure in means:
+                                overlap_options["value"] = means[measure]
+                        overlap_options["peak"] = st.slider("Peak height (rows)", 0.5, 15.0, 3.0, 0.5)
+                        overlap_options["spacing"] = st.slider("Space between rows (pixels)", 0, 100, 0, 1,
+                                                               help="0: chosen from the number of rows.")
+                        overlap_options["dark"] = st.checkbox("Light lines on black", value=False)
+                        overlap_options["style"] = "overlap"
+                    else:
+                        height = st.slider("Height (each row)", 5, 500, 200, 5)
                     if not only_numeric:
-                        if data[var_y].dropna().nunique() > 100:
-                            only_numeric = True  # The tool says so.
+                        if data[var_y].dropna().nunique() > (viz.MAX_OVERLAP_ROWS if overlap else 100):
+                            only_numeric = "value" not in overlap_options  # The tool says so.
                         else:
-                            no_hue = st.checkbox("No Hue?", value=False)
+                            no_hue = st.checkbox("One color per row" if overlap else "No Hue?", value=False)
                             hue_param = var_y if no_hue else hue
                             orders = custom_orders(data, [(var_y, "Y")])
                             if hue_param != var_y and hue_param in data.columns:
@@ -644,8 +665,10 @@ def visualization(plots=None):
                         st.stop()
 
                 result = run(viz.ridges, x=var_x, y=var_y, color=hue, columns=selected_columns, row_height=height,
-                             by_row_color=no_hue, orders=orders or None)
-                if result:
+                             by_row_color=no_hue, orders=orders or None, **overlap_options)
+                if result and overlap:  # Its own colors: Streamlit's theme would repaint the titles.
+                    show(result, theme=None)
+                elif result:
                     show(result)
 
             elif plot_type == 'histogram':

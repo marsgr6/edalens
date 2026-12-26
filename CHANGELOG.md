@@ -3,6 +3,15 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## Unreleased
+
+- New ridge style, "Overlapping lines" (`eda.viz.ridges(..., style="overlap")`): the rows sit close
+  together in one panel and hide the ones behind them, like the plot of the pulsar CP 1919. Each row
+  is a density or, with `value`, the mean of a column along X.
+- Fixed: the ridge plot in separate panels stopped with an error with 27 to 100 rows.
+- Forecasting and Changepoint Analysis keep their last result: a click that changes neither the data
+  nor the options no longer fits the model again (about 20 seconds with years of hourly data).
+
 ## 0.6.0 (2026-12-25)
 
 Python code from the app:

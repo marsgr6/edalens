@@ -107,6 +107,7 @@ are not imported, and logs to a temporary file.
 | `utils/apicode.py`, `utils/codegen.py` | The generated Python: EDALens calls, and Plotly Express code for some charts |
 | `utils/report.py` | `edalens.Report`: saved charts as HTML, PDF, JSON or a Python script |
 | `utils/session.py` | Session files (data, operations, plot settings, report) |
+| `utils/remember.py` | The last forecast and changepoint result, reused while data and options stay the same |
 | `utils/keep.py`, `utils/ui.py`, `utils/modules.py` | Kept controls, shared page helpers, module names |
 | `utils/plot_utils.py`, `utils/ts_figures.py`, `utils/stats_figures.py` | Figure builders |
 | `utils/stats.py`, `utils/pca.py`, `utils/fitting.py`, `utils/forecasting.py`, `utils/prophet_lite.py` | Computations |
