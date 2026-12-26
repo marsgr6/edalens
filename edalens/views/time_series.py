@@ -456,7 +456,10 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         decomposition_method = st.selectbox(
             "Select Decomposition Method", ["Statsmodels", "Prophet"], index=0
         )
-        window_dec = st.slider("Seasonal window for decomposition", 2, 60, 12) \
+        window_dec = st.slider("Seasonal window for decomposition", 2, 60, 12,
+                               help="Points in one season, at the summarization frequency chosen: 12 for monthly "
+                                    "data with a yearly season, 7 for daily data with a weekly one, 24 for hourly "
+                                    "data with a daily one.") \
             if decomposition_method == "Statsmodels" else 12
 
         def decompose(col):
@@ -464,8 +467,9 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
             show_notes(result.notes)
             if "decomposition" in result.figures:
                 plotly_chart(result.figure("decomposition"), api=_api(result, "decomposition", setup))
-            st.subheader("🔁 ACF and PACF")
-            plotly_chart(result.figure("acf_pacf"), api=_api(result, "acf_pacf", setup))
+            if "acf_pacf" in result.figures:
+                st.subheader("🔁 ACF and PACF")
+                plotly_chart(result.figure("acf_pacf"), api=_api(result, "acf_pacf", setup))
 
         if len(selected_vars) == 1:
             decompose(selected_col)

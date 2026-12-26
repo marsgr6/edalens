@@ -63,13 +63,13 @@ def reset_buttons(own: str, shared: Optional[str] = None, shared_help: str = "",
                   on_own=None, on_shared=None) -> None:
     """Sidebar buttons that put controls back to their defaults: those of the plot shown
     (scope ``own``, see ``keep.reset``) and those it shares with the page's other plots."""
-    with st.sidebar:
-        st.button(f"↺ Reset this {label}", key="reset_own", on_click=on_own or _keep.reset,
-                  args=() if on_own else (own,),
-                  help=f"This {label}'s own options go back to their defaults. The others keep theirs.")
-        if shared:
-            st.button("↺ Reset shared controls", key="reset_shared", on_click=on_shared or _keep.reset,
-                      args=() if on_shared else (shared,), help=shared_help)
+    own_place, shared_place = st.sidebar.columns(2, gap="small") if shared else (st.sidebar, None)  # One row.
+    own_place.button(f"↺ Reset {label}", key="reset_own", on_click=on_own or _keep.reset, width="stretch",
+                     args=() if on_own else (own,),
+                     help=f"This {label}'s own options go back to their defaults. The others keep theirs.")
+    if shared:
+        shared_place.button("↺ Reset shared", key="reset_shared", on_click=on_shared or _keep.reset, width="stretch",
+                            args=() if on_shared else (shared,), help=shared_help)
 
 
 def export_settings() -> None:

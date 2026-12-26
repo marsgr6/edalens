@@ -8,9 +8,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*args: str) -> None:
+def run(*args: str, timeout: int = 300) -> None:
     print("+", " ".join(args), flush=True)
-    subprocess.run(args, cwd=ROOT, check=True, timeout=300)
+    subprocess.run(args, cwd=ROOT, check=True, timeout=timeout)
 
 
 def main() -> None:
@@ -46,7 +46,7 @@ def main() -> None:
         "--exclude",
         "edalens/utils",
     )
-    run(sys.executable, "-m", "pytest")
+    run(sys.executable, "-m", "pytest", timeout=900)  # 8 to 10 minutes on GitHub.
     run(sys.executable, "scripts/check_package.py")
     print("All configured validation gates passed.")
 

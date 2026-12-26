@@ -335,6 +335,83 @@ def test_decomposition_has_the_four_components_and_a_correlogram():
     ]
 
 
+@pytest.mark.parametrize("method", ["statsmodels", "prophet"])
+def test_decomposition_uses_the_chosen_frequency(method):
+    index = pd.date_range("2018-01-01", "2021-12-31 23:00", freq="h")
+    hourly = pd.DataFrame(
+        {
+            "a": 20 + 5 * np.cos(2 * np.pi * (index.month - 1) / 12) + index.hour / 10,
+            "b": np.arange(len(index), dtype=float),
+        },
+        index=index,
+    )
+    hourly.iloc[100:130] = np.nan  # A gap of hours does not stop the monthly means.
+    s = ts.prepare(hourly, variables="a", freq="monthly")
+    r = ts.decompose(s, method=method)
+    components = r.table("components")
+    assert list(components.index) == list(s.data.index) and len(components) == 48
+    if method == "statsmodels":
+        assert components["observed"].tolist() == s.data["a"].tolist()
+        assert components["seasonal"].idxmax().month == 1
+        assert components["seasonal"].idxmin().month == 7
+        assert r.table("correlogram").loc[12, "ACF"] > 0.5
+    # A variable that was not prepared is summarized in the same way.
+    other = ts.decompose(s, variable="b", method=method).table("components")
+    assert len(other) == 48
+
+
+def daily_cycle(freq="h", start="2019-01-01", end="2023-12-31 23:00") -> pd.Series:
+    """A level of 100 with a yearly and a daily cycle, and no trend."""
+    index = pd.date_range(start, end, freq=freq)
+    yearly = 8 * np.cos(2 * np.pi * index.dayofyear / 365.25)
+    daily = 3 * np.sin(2 * np.pi * index.hour / 24)
+    noise = np.random.default_rng(0).normal(0, 0.5, len(index))
+    return pd.Series(100 + yearly + daily + noise, index=index, name="v")
+
+
+@pytest.mark.parametrize("lite", [False, True])
+@pytest.mark.parametrize(
+    "freq, cycles",
+    [
+        ("daily", ["yearly", "weekly"]),
+        ("weekly", ["yearly"]),
+        ("monthly", ["yearly"]),
+        ("quarterly", ["yearly"]),
+        ("yearly", []),
+    ],
+)
+def test_prophet_trend_keeps_the_level_at_every_frequency(
+    freq, cycles, lite, monkeypatch
+):
+    if lite:  # The numpy version, used where Prophet is not installed.
+        from edalens.utils.prophet_lite import LiteProphet
+
+        monkeypatch.setattr("edalens.ts._prophet", lambda result: LiteProphet)
+    r = ts.decompose(daily_cycle(), freq=freq, method="prophet")
+    components = r.table("components")
+    assert list(components.columns) == ["trend", *cycles]
+    assert components["trend"].between(97, 103).all(), components["trend"].describe()
+    assert len(r.figure("decomposition").data) == 1 + len(cycles)
+    assert "seasonality_skipped" in [n.code for n in r.notes]
+
+
+@pytest.mark.parametrize("method", ["statsmodels", "prophet"])
+def test_decomposition_of_too_few_values_says_so(method):
+    short = daily_cycle("D", end="2019-09-30")
+    r = ts.decompose(short, freq="yearly", method=method)
+    assert "acf_pacf" not in r.figures
+    assert "correlogram_failed" in [n.code for n in r.notes]
+
+
+def test_decomposition_explains_the_empty_periods_and_the_smoothing():
+    gap = daily_cycle("D")
+    gap.loc["2020-02-01":"2020-02-29"] = np.nan
+    r = ts.decompose(gap, freq="monthly", smooth=3)
+    notes = {n.code: n.text for n in r.notes}
+    assert "1 of the 60 dates have no value" in notes["decomposition_failed"]
+    assert "unsmoothed" in notes and "acf_pacf" in r.figures
+
+
 # -- Result --------------------------------------------------------------------------------
 def test_result_access_by_name_lists_the_choices():
     r = ts.plot(three_series(), variables=["a", "b"], layout="separate")

@@ -229,3 +229,73 @@ def test_a_module_opened_on_a_shortcut_goes_back_to_it(monkeypatch):
     app.run()
     click(app, "reset_own")
     assert app.checkbox(key="heatmap_cluster_variables").value
+
+
+def test_the_two_reset_buttons_share_a_row(monkeypatch):
+    app = page_app(monkeypatch, "visualization")
+    app.run()
+    assert not app.exception
+    rows = [
+        [b.key for c in app.sidebar.columns[i : i + 2] for b in c.button]
+        for i in range(len(app.sidebar.columns))
+    ]
+    assert ["reset_own", "reset_shared"] in rows
+
+
+def test_fitted_curves_follow_the_data_until_the_user_chooses(monkeypatch):
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(
+        {
+            "normal": rng.normal(10, 2, 300),
+            "waiting": rng.exponential(3, 300),
+            "calls": rng.poisson(4, 300),
+            "tries": rng.geometric(0.3, 300) - 1,
+        }
+    )
+    app = page_app(monkeypatch, "statistics")
+    app.session_state["raw_df"] = app.session_state["filtered_df"] = data
+    app.session_state["current_numeric_cols"] = list(data)
+    app.session_state["current_categorical_cols"] = []
+    app.run()
+    app.radio(key="stats_section").set_value("Distributions")
+    app.run()
+
+    def curves():
+        picker = next(m for m in app.multiselect if m.label == "Show in the plots")
+        assert not app.exception and set(picker.value) <= set(picker.options)
+        return picker
+
+    def column(name):
+        app.selectbox(key="stats_fit_column").set_value(name)
+        app.run()
+        return curves()
+
+    # The best three of each column, also between columns of the same kind.
+    for name in ("waiting", "normal", "calls", "tries", "calls", "waiting"):
+        picker = column(name)
+        assert picker.value == list(picker.options)[:3], name
+    column("calls").set_value(["Poisson"])
+    app.run()
+    app.selectbox(key="stats_prob_dist").set_value(
+        "Poisson"
+    )  # Another control keeps the choice,
+    app.run()
+    assert curves().value == ["Poisson"]
+    assert column("tries").value == ["Poisson"]  # as does another column of counts,
+    column("normal")
+    assert column("calls").value == [
+        "Poisson"
+    ]  # and a visit to a column of measurements.
+    app.multiselect(key="stats_fit_discrete").set_value(["Geometric"])
+    app.run()
+    assert curves().value == [
+        "Geometric"
+    ]  # None of the chosen ones is left: the best again.
+    curves().set_value([])  # No curves, when the user removes them.
+    app.run()
+    app.selectbox(key="stats_prob_dist").set_value("Geometric")
+    app.run()
+    assert curves().value == []
+    app.button(key="reset_own").click()
+    app.run()
+    assert curves().value == list(curves().options)[:3]

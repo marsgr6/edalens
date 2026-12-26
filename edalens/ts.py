@@ -516,12 +516,14 @@ def decompose(
     """Seasonal decomposition of one variable (``variable`` or the first), with its ACF and PACF.
 
     ``method``: "statsmodels" (additive, seasons of ``period`` points) or "prophet"
-    (trend plus yearly, weekly and daily seasonalities). Uses the dates as recorded.
+    (trend plus yearly, weekly and daily seasonalities). Uses the prepared series, so
+    ``period`` counts its points: 12 is a year of months with ``freq="monthly"``. The
+    rolling mean (``smooth``) is not applied: it would blur the seasons.
     """
     s = _series(series, prepare_kwargs)
     method = _choice("method", method, ("statsmodels", "prophet"))
     col = _variable(s, variable)
-    values = _span(s.raw[col])  # Its own dates only.
+    values = _span(s.select(col).data[col])  # Its own dates only.
     result = _base(
         "decompose",
         f"Seasonal Decomposition of {col}",
@@ -530,14 +532,27 @@ def decompose(
         period=int(period),
         variable=col,
     )
+    if s.smooth > 0:
+        result.note(
+            "info",
+            "The decomposition uses the unsmoothed values: a rolling mean would blur the seasons.",
+            "unsmoothed",
+        )
     if method == "statsmodels":
         from statsmodels.tsa.seasonal import seasonal_decompose
 
         try:
             parts = seasonal_decompose(values, model="additive", period=int(period))
         except Exception as exc:  # Too short, missing values...
+            empty = int(values.isna().sum())
+            reason = (
+                f"{empty} of the {len(values)} dates have no value. Choose a coarser "
+                "frequency, or the Prophet method, which leaves gaps out."
+                if empty
+                else exc
+            )
             result.note(
-                "warning", f"Decomposition failed: {exc}", "decomposition_failed"
+                "warning", f"Decomposition failed: {reason}", "decomposition_failed"
             )
         else:
             components = pd.DataFrame(
@@ -557,9 +572,17 @@ def decompose(
         Prophet = _prophet(result)
         frame = values.to_frame().reset_index()  # Gaps left empty, not filled.
         frame.columns = ["ds", "y"]
+        terms = _seasonal_terms(values.dropna().index)
+        absent = [name for name, count in terms.items() if not count]
+        if absent:
+            result.note(
+                "info",
+                f"No {' or '.join(absent)} seasonality: these values are too far apart to show it.",
+                "seasonality_skipped",
+            )
         try:
             model = Prophet(
-                yearly_seasonality=True, weekly_seasonality=True, daily_seasonality=True
+                **{f"{name}_seasonality": count for name, count in terms.items()}
             )
             model.fit(frame.dropna(subset=["y"]))
             prediction = repeatable_predict(model, frame[["ds"]])
@@ -573,10 +596,35 @@ def decompose(
             result.figures["decomposition"] = figs.prophet_components_figure(
                 prediction, f"Prophet Decomposition of {col}"
             )
-    result.figures["acf_pacf"], result.tables["correlogram"] = _correlogram(
-        values.dropna(), col
-    )
+    known = values.dropna()
+    if len(known) < 4:
+        result.note(
+            "warning",
+            f"The ACF and PACF need at least 4 values, and {col} has {len(known)}"
+            f"{' at this frequency' if s.freq else ''}.",
+            "correlogram_failed",
+        )
+    else:
+        result.figures["acf_pacf"], result.tables["correlogram"] = _correlogram(
+            known, col
+        )
     return result
+
+
+def _seasonal_terms(dates: pd.DatetimeIndex) -> dict:
+    """Fourier terms for each of Prophet's seasonalities, given the usual step between ``dates``.
+
+    A cycle with one value (monthly data have no hours) would be a constant, and Prophet would
+    split the level of the series between it and the trend: that cycle gets 0 terms. With few
+    values per cycle, the terms stay below their number for the same reason.
+    """
+    steps = np.diff(dates.unique().sort_values()) / np.timedelta64(1, "D")
+    step = float(np.median(steps)) if len(steps) else np.inf
+    default = {"yearly": (365.25, 10), "weekly": (7, 3), "daily": (1, 4)}
+    return {
+        name: max(0, min(terms, round(days / step) - 1))
+        for name, (days, terms) in default.items()
+    }
 
 
 def _correlogram(values: pd.Series, col: str):
