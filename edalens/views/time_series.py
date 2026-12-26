@@ -10,6 +10,7 @@ from edalens.utils import keep
 from edalens.utils.data_processing import NA_VALUES, date_columns, guess_dayfirst
 from edalens.utils.prophet_lite import prophet_class
 from edalens.utils.apicode import LOAD_PROCESSED, call, literal, result_code
+from edalens.utils.remember import remembered
 from edalens.utils.source import clean_line, load_lines
 from edalens.utils.ui import code_expander, plotly_chart, reset_buttons, show_notes, sidebar_menu, start_charts
 
@@ -599,9 +600,9 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
         contamination = col_contamination.slider("Contamination", 0.01, 0.2, 0.05, 0.01, disabled=not flag)
         layout, same_y = _layout_choice(selected_vars)
         with st.spinner(f"Fitting {method}..."):
-            result = ts.forecast(series, method=methods[method], horizon=horizon, ci=ci_level / 100,
-                                 flag_anomalies=flag, contamination=contamination, layout=LAYOUT_IDS[layout],
-                                 same_y=same_y)
+            result = remembered(st.session_state, "forecast", ts.forecast, series, method=methods[method],
+                                horizon=horizon, ci=ci_level / 100, flag_anomalies=flag,
+                                contamination=contamination, layout=LAYOUT_IDS[layout], same_y=same_y)
         show_notes(result.notes)
         details = result.values["details"]
         _show(result, each=lambda col: st.caption(details[col]),
@@ -628,9 +629,10 @@ def time_series_analysis(title="Analysis Section", extra_sections=(), sidebar=No
 
         layout, same_y = _layout_choice(selected_vars)
         with st.spinner("Fitting Prophet..."):
-            result = ts.changepoints(series, flexibility=changepoint_prior,
-                                     mode="auto" if selection_mode == "Auto" else "fixed", percentile=sensitivity,
-                                     n=forced_n, yearly=use_yearly, layout=LAYOUT_IDS[layout], same_y=same_y)
+            result = remembered(st.session_state, "changepoints", ts.changepoints, series,
+                                flexibility=changepoint_prior,
+                                mode="auto" if selection_mode == "Auto" else "fixed", percentile=sensitivity,
+                                n=forced_n, yearly=use_yearly, layout=LAYOUT_IDS[layout], same_y=same_y)
         show_notes(result.notes, skip=("no_changepoints",))
         tables = result.values["by_variable"]
 

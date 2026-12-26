@@ -1739,6 +1739,167 @@ def density(
     return result
 
 
+RIDGE_STYLE_IDS = {"panels": "Separate panels", "overlap": "Overlapping lines"}
+MAX_OVERLAP_ROWS = 400
+MAX_RIDGE_STEPS = 500  # More distinct x values than this are averaged in bins.
+
+
+def _ridge_density(values, grid=None) -> tuple:
+    """(x, density scaled to a maximum of 1, the density), empty when there is no curve."""
+    values = values.dropna()
+    if values.nunique() < 2:
+        return np.array([]), np.array([]), np.array([])
+    if grid is None:
+        grid = np.linspace(values.min(), values.max(), 200)
+    curve = gaussian_kde(values)(grid)
+    return grid, curve / curve.max(), curve
+
+
+def _ridge_rows(data, x, y, value, hue, y_levels, result) -> list:
+    """[(row label, [(hue level, x, height from 0 to 1, original value)])] in row order."""
+    data = data.dropna(subset=[x] if value is None else [x, value])
+    if data.empty:
+        raise EDALensError(
+            f"No rows with values in {x}{f' and {value}' if value else ''}."
+        )
+    groups = [y] if hue is None else [y, hue]
+    if value is None:
+        if not pd.api.types.is_numeric_dtype(data[x]):
+            raise EDALensError(f"The ridge plot needs a numeric x; {x!r} is not one.")
+        grid = np.linspace(data[x].min(), data[x].max(), 200)
+        curves = {
+            key: _ridge_density(part[x], grid)
+            for key, part in data.groupby(groups, observed=True)
+        }
+    else:
+        steps = data[x]
+        if pd.api.types.is_numeric_dtype(steps) and steps.nunique() > MAX_RIDGE_STEPS:
+            edges = np.linspace(steps.min(), steps.max(), 201)
+            middles = (edges[:-1] + edges[1:]) / 2
+            bins = np.clip(np.searchsorted(edges, steps, side="right") - 1, 0, 199)
+            steps = pd.Series(middles[bins], index=data.index)
+            result.note(
+                "note",
+                f"{x} has many distinct values: each point is the mean in one of 200 equal bins.",
+                "binned_x",
+            )
+        means = (
+            data[value]
+            .groupby([data[g] for g in groups] + [steps.rename("_step")], observed=True)
+            .mean()
+            .unstack("_step")
+            .sort_index(axis=1)
+        )
+        low, high = np.nanmin(means.to_numpy()), np.nanmax(means.to_numpy())
+        heights = (means - low) / ((high - low) or 1)
+        curves = {
+            key if isinstance(key, tuple) else (key,): (
+                means.columns.to_numpy(),
+                heights.loc[key].to_numpy(),
+                means.loc[key].to_numpy(),
+            )
+            for key in means.index
+        }
+    hues = [None] if hue is None else levels(data[hue])
+    empty = (np.array([]),) * 3
+    return [
+        (
+            str(level),
+            [
+                (h, *curves.get((level,) if h is None else (level, h), empty))
+                for h in hues
+            ],
+        )
+        for level in y_levels
+    ]
+
+
+def _overlap_figure(
+    rows, hues, palette, by_row_color, peak, spacing, dark, value_name
+) -> go.Figure:
+    """The rows in one panel, first at the top; each one covers the rows behind it."""
+    ink, paper = ("white", "black") if dark else ("black", "white")
+    if peak <= 0 or spacing < 0:
+        raise EDALensError("peak must be above 0 and spacing 0 or more.")
+    n = len(rows)
+    spacing = spacing or min(80, max(6, 600 / (n + peak)))
+    fig = go.Figure()
+    named = set()
+    for idx, (label, curves) in enumerate(rows):
+        base = n - 1 - idx
+        curves = [c for c in curves if len(c[1])]
+        if not curves:
+            continue
+        # One shape under the row's highest curve, in the background colour.
+        x_values = curves[0][1]
+        top = np.max([np.nan_to_num(c[2]) for c in curves], axis=0)
+        fig.add_trace(
+            go.Scatter(
+                x=np.concatenate([x_values, x_values[::-1]]),
+                y=np.concatenate([base + peak * top, np.full(len(top), base)]),
+                mode="lines",
+                line=dict(width=0),
+                fill="toself",
+                fillcolor=paper,
+                hoverinfo="skip",
+                showlegend=False,
+            )
+        )
+        for hue, x_values, height, original in curves:
+            if by_row_color:
+                color = palette[idx % len(palette)]
+            elif hue is not None:
+                color = palette[hues.index(hue) % len(palette)]
+            else:
+                color = ink
+            fig.add_trace(
+                go.Scatter(
+                    x=x_values,
+                    y=base + peak * height,
+                    customdata=original,
+                    mode="lines",
+                    line=dict(color=color, width=1.2),
+                    name=label if hue is None else str(hue),
+                    legendgroup=None if hue is None else str(hue),
+                    showlegend=hue is not None and hue not in named,
+                    hovertemplate=f"{label}<br>%{{x}}<br>{value_name}: %{{customdata:.4g}}"
+                    f"<extra>{'' if hue is None else hue}</extra>",
+                )
+            )
+            named.add(hue)
+    if not fig.data:
+        raise EDALensError("No row has enough values to draw a curve.")
+    # A label every few rows when they would not fit (about 14 pixels each).
+    shown = range(0, n, max(1, int(np.ceil(14 / spacing))))
+    fig.update_layout(
+        width=900,
+        height=max(300, int(spacing * (n + peak)) + 140),
+        paper_bgcolor=paper,
+        plot_bgcolor=paper,
+        font=dict(color=ink),
+        title_font=dict(color=ink),
+        legend=dict(font=dict(color=ink)),
+        hovermode="closest",
+    )
+    axis = dict(
+        showgrid=False,
+        zeroline=False,
+        tickfont=dict(color=ink),
+        title_font=dict(color=ink),
+    )
+    fig.update_xaxes(
+        showline=True, linecolor=ink, ticks="outside", tickcolor=ink, **axis
+    )
+    fig.update_yaxes(
+        tickvals=[n - 1 - i for i in shown],
+        ticktext=[rows[i][0] for i in shown],
+        range=[-0.5, n - 1 + peak * 1.05],
+        automargin=True,
+        **axis,
+    )
+    return fig
+
+
 def ridges(
     data,
     x=None,
@@ -1748,13 +1909,24 @@ def ridges(
     columns=None,
     row_height=200,
     by_row_color=False,
+    style="panels",
+    value=None,
+    peak=3,
+    spacing=0,
+    dark=False,
     orders=None,
     palette=None,
     strict=True,
 ) -> Result:
     """Ridge lines: density curves of numeric ``x`` per category of ``y`` (one row each,
     coloured by ``color`` unless ``by_row_color``), or of numeric ``columns`` when there is
-    no ``y`` (or ``y`` has over 100 levels). ``row_height``: pixels per row."""
+    no ``y`` (or ``y`` has over 100 levels). ``row_height``: pixels per row.
+
+    ``style="overlap"`` draws the rows close together in one panel, each row hiding the ones
+    behind it, like the plot of the pulsar CP 1919 (up to 400 rows). The first level is at the
+    top. ``value``: draw the mean of this numeric column along ``x`` instead of a density, on
+    one scale for all rows. ``peak``: height of the tallest curve, in rows. ``spacing``: pixels
+    between rows (0: chosen from the number of rows). ``dark``: light lines on black."""
     params = dict(
         x=x,
         y=y,
@@ -1762,23 +1934,45 @@ def ridges(
         columns=columns,
         row_height=row_height,
         by_row_color=by_row_color,
+        style=style,
+        value=value,
+        peak=peak,
+        spacing=spacing,
+        dark=dark,
         orders=orders,
         palette=palette,
         strict=strict,
     )
     frame, start = _frame(data)
     check_mapping("ridges", frame, False, x=x, y=y, color=color)
+    overlap = _choice("style", style, RIDGE_STYLE_IDS) == RIDGE_STYLE_IDS["overlap"]
+    if value is not None:
+        if not overlap:
+            raise EDALensError('value needs style="overlap".')
+        if y is None:
+            raise EDALensError("The ridge plot of a value needs y: one row per level.")
+        if value not in frame.columns or not pd.api.types.is_numeric_dtype(
+            frame[value]
+        ):
+            raise EDALensError(f"value must be a numeric column, not {value!r}.")
     PALETTE_ = _palette(palette)
     plot_data = frame.copy()
     result = Result("viz.ridges", "Ridge Plot", params=params)
     var_x, var_y = x, y
-    only_numeric = len(text_columns(plot_data, include_bool=True)) == 0 or var_y is None
+    only_numeric = var_y is None or (
+        not overlap and len(text_columns(plot_data, include_bool=True)) == 0
+    )
+    max_rows = MAX_OVERLAP_ROWS if overlap else 100
     global_hue_categories = [None]
     y_values_unique = []
     hue_param = color
     if not only_numeric:
         n_rows = plot_data[var_y].dropna().nunique()
-        if n_rows > 100:
+        if n_rows > max_rows and value is not None:
+            raise EDALensError(
+                f"Too many levels in {var_y} ({n_rows}); the ridge plot draws up to {max_rows}."
+            )
+        if n_rows > max_rows:
             result.note(
                 "warning",
                 f"Too many categories in {var_y} ({n_rows}). Plotting numeric columns instead.",
@@ -1798,6 +1992,8 @@ def ridges(
                 else plot_data[var_y]
             )
             y_values_unique = resolved.get(var_y, levels(plot_data[var_y]))
+            if overlap and var_y not in resolved:  # Numbers and dates: in order.
+                y_values_unique = sorted(y_values_unique)
             if hue_param and hue_param != var_y and hue_param in plot_data.columns:
                 hue_order = _resolve_orders(plot_data, start, [hue_param], orders).get(
                     hue_param
@@ -1817,11 +2013,39 @@ def ridges(
         n_rows = len(selected_columns)
         if n_rows == 0:
             raise EDALensError("Please select at least one numeric variable.")
+    if overlap:
+        if only_numeric:
+            title, x_title = "Ridge Plot of Selected Numeric Variables", "Value"
+            rows = [
+                (str(c), [(None, *_ridge_density(plot_data[c]))])
+                for c in selected_columns
+            ]
+        else:
+            title, x_title = f"Ridge Plot Faceted by {var_y}", var_x
+            hue = hue_param if hue_param != var_y else None
+            if value is not None:
+                title = f"Mean {value} along {var_x}, by {var_y}"
+            rows = _ridge_rows(
+                plot_data, var_x, var_y, value, hue, y_values_unique, result
+            )
+        fig = _overlap_figure(
+            rows,
+            [h for h in global_hue_categories if h is not None],
+            PALETTE_,
+            by_row_color,
+            peak,
+            spacing,
+            dark,
+            value or "Density",
+        )
+        fig.update_layout(title=title)
+        fig.update_xaxes(title=x_title)
+    elif only_numeric:
         fig = make_subplots(
             rows=n_rows,
             cols=1,
             shared_xaxes=True,
-            vertical_spacing=0.04,
+            vertical_spacing=min(0.04, 0.4 / max(1, n_rows - 1)),
             row_titles=[str(c) for c in selected_columns],
         )
         for idx, col in enumerate(selected_columns):
@@ -1857,7 +2081,7 @@ def ridges(
             rows=n_rows,
             cols=1,
             shared_xaxes=True,
-            vertical_spacing=0.04,
+            vertical_spacing=min(0.04, 0.4 / max(1, n_rows - 1)),
             row_titles=[str(v) for v in y_values_unique],
         )
         x_values = np.linspace(
