@@ -297,12 +297,12 @@ def changepoint_figure(data: pd.DataFrame, prediction: pd.DataFrame, changepoint
 
 
 def prophet_components_figure(prediction: pd.DataFrame, title: str) -> go.Figure:
-    """Prophet's trend and its yearly, weekly and daily seasonalities, one panel each."""
-    fig = make_subplots(rows=4, cols=1, subplot_titles=("Trend", "Yearly", "Weekly", "Daily"))
-    for row, name in enumerate(("trend", "yearly", "weekly", "daily"), start=1):
-        if name in prediction:
-            fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction[name], mode="lines"), row=row, col=1)
-    fig.update_layout(height=800, title_text=title)
+    """Prophet's trend and its yearly, weekly and daily seasonalities (those fitted), one panel each."""
+    names = [name for name in ("trend", "yearly", "weekly", "daily") if name in prediction]
+    fig = make_subplots(rows=len(names), cols=1, subplot_titles=[name.capitalize() for name in names])
+    for row, name in enumerate(names, start=1):
+        fig.add_trace(go.Scatter(x=prediction["ds"], y=prediction[name], mode="lines"), row=row, col=1)
+    fig.update_layout(height=max(400, 200 * len(names)), title_text=title)
     return fig
 
 

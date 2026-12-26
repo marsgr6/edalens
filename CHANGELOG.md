@@ -8,7 +8,12 @@ Built from the version tags and the commit history. Dates are those of the tags.
 - Fixed: the seasonal decomposition and its ACF and PACF ignored the summarization frequency and
   always used the values as recorded. With "Monthly" they now use the monthly values, in the app and
   in `eda.ts.decompose`.
+- Fixed: the Prophet decomposition of daily or coarser data put part of the level of the series in
+  a constant "daily" or "weekly" seasonality, so its trend was too high or too low. It now fits only
+  the seasonalities the data can show, and a note says which ones are left out.
+- The decomposition says when there are empty periods or too few values, instead of stopping.
 - Fixed: fitting distributions to counts showed no curves until they were chosen in "Show in the plots".
+  The best three now follow the data until you choose others.
 - The two reset buttons of the sidebar are on one row: "↺ Reset plot" and "↺ Reset shared".
 
 ## 0.6.1 (2026-12-26)
