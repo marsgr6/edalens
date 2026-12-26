@@ -3,7 +3,7 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
-## Unreleased
+## 0.6.1 (2026-12-26)
 
 - New ridge style, "Overlapping lines" (`eda.viz.ridges(..., style="overlap")`): the rows sit close
   together in one panel and hide the ones behind them, like the plot of the pulsar CP 1919. Each row
