@@ -3,7 +3,7 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
-## Unreleased
+## 0.6.2 (2026-12-26)
 
 - Fixed: the seasonal decomposition and its ACF and PACF ignored the summarization frequency and
   always used the values as recorded. With "Monthly" they now use the monthly values, in the app and
