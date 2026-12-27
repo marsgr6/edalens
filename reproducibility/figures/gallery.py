@@ -1,7 +1,7 @@
 """Miniatures of the charts that EDALens draws, from the cases of the capsule notebook.
 
 Each miniature is the chart of one case of ``capsule/examples.ipynb``, made by the notebook's own code. The
-nine in EXTRA have their own call here: four use monthly means, given that more points are too dense at this size.
+nine in EXTRA have their own call here: four use weekly or monthly means, given that more points are too dense at this size.
 Only the look is changed for the small size: no titles, axis labels, numbers, legends or color
 bars, and the cells of the calendar are not square.
 Run: python gallery.py [file.pdf]
@@ -53,11 +53,11 @@ CHARTS = [
     ("seasons", 1, "ACF and PACF"),
     ("monthly_anomalies", 0, "Anomalies"),
     ("monthly_trend", 0, "Trends"),
-    ("monthly_changes", 0, "Changepoints"),
+    ("weekly_changes", 0, "Changepoints"),
     ("monthly_forecast", 0, "Forecast"),
 ]
 
-# Traffic collisions in New York, the bills of a restaurant, hourly temperature at Belisario, the penguins of Figures 2a and 4d, monthly means of PM2.5 at
+# Traffic collisions in New York, the bills of a restaurant, hourly temperature at Belisario, the penguins of Figures 2a and 4d, weekly and monthly means of PM2.5 at
 # Belisario.
 COLLISIONS = "https://raw.githubusercontent.com/marsgr6/r-scripts/1a203db981bc508a918b1f01aff297cfdf30bb85/data/viz_data/NY_collision.csv"
 EXTRA = {
@@ -68,7 +68,7 @@ EXTRA = {
     "penguins_z": """eda.viz.heatmap(penguins, show="values", row_order="cluster", cluster_columns=True, strict=False).figure().show()""",
     "monthly_anomalies": """eda.ts.anomalies(pm25(freq="monthly"), contamination=0.05).figure().show()""",
     "monthly_trend": """eda.ts.trend(pm25(freq="monthly"), trends=("linear", "lowess")).figure().show()""",
-    "monthly_changes": """eda.ts.changepoints(pm25(freq="monthly"), flexibility=0.5, yearly=True).figure().show()""",
+    "weekly_changes": """eda.ts.changepoints(pm25(freq="weekly"), flexibility=0.5, yearly=True).figure().show()""",
     "monthly_forecast": """eda.ts.forecast(pm25(freq="monthly"), method="ets", horizon=12).figure().show()""",
 }
 
