@@ -1,0 +1,6 @@
+item,traces,same,difference
+BELISARIO_pm25 (Mean),2,True,
+"Profile by Hour of Day (Mean, ±1 SD dashed)",3,True,
+Hourly Heatmap (Mean),1,True,
+Daily Calendar Heatmap – BELISARIO_pm25 (Raw),330,True,
+Anomaly Detection - BELISARIO_pm25,2,True,

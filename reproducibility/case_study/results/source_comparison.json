@@ -1,0 +1,17 @@
+{
+  "commit": "b05929a9075448daf95eeec59838732f57b0d622",
+  "source_rows": 381048,
+  "source_repeated_rows": 0,
+  "hours_wide": 76272,
+  "hours_source": 76272,
+  "hours_in_both": 76272,
+  "stations_only_in_wide": [],
+  "stations_only_in_source": [],
+  "values_compared": 533904,
+  "values_equal_or_both_missing": 533904,
+  "measurements_wide": 372099,
+  "measurements_source": 372099,
+  "differences_by_station": {},
+  "first_hour": "2008-01-01 00:00:00",
+  "last_hour": "2016-09-12 23:00:00"
+}

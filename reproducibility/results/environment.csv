@@ -1,0 +1,14 @@
+item,value
+edalens_commit,release
+cpu,Apple M4
+memory_gb,16
+cores,10
+os,macOS-26.7.3-arm64-arm-64bit
+python,3.12.16
+edalens,0.6.2
+pandas,3.1.2
+numpy,2.5.5
+scipy,1.18.1
+plotly,7.3.0
+statsmodels,0.15.0
+scikit-learn,1.10.0

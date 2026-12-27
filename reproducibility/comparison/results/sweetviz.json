@@ -1,0 +1,10 @@
+{
+ "tool": "sweetviz",
+ "html_chars": 658629,
+ "public_methods": [
+  "log_comet",
+  "show_html",
+  "show_notebook"
+ ],
+ "runs": true
+}

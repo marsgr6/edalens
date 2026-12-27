@@ -1,0 +1,46 @@
+
+ ANOVA
+
+ ANOVA - score                                                                                
+ ──────────────────────────────────────────────────────────────────────────────────────────── 
+                Sum of Squares    df     Mean Square    F        p         η²        ω²       
+ ──────────────────────────────────────────────────────────────────────────────────────────── 
+   group                 391.5      2        195.726    47.02    < .001    0.2841    0.2772   
+   Residuals             986.4    237          4.162                                          
+ ──────────────────────────────────────────────────────────────────────────────────────────── 
+
+
+ ASSUMPTION CHECKS
+
+ Homogeneity of Variances Test (Levene's) 
+ ──────────────────────────────────────── 
+   F        df1    df2    p      
+ ──────────────────────────────────────── 
+   1.435      2    237    .240   
+ ──────────────────────────────────────── 
+
+
+ Normality Test (Shapiro-Wilk) 
+ ───────────────────────────── 
+   Statistic    p      
+ ───────────────────────────── 
+      0.9909    .142   
+ ───────────────────────────── 
+
+
+ POST HOC TESTS
+
+ Post Hoc Comparisons - group                                                       
+ ────────────────────────────────────────────────────────────────────────────────── 
+   group         group    Mean Difference    SE        df       t         p-tukey   
+ ────────────────────────────────────────────────────────────────────────────────── 
+   A        -    B                 -1.781    0.3226    237.0    -5.520     < .001   
+            -    C                 -3.118    0.3226    237.0    -9.665     < .001   
+   B        -    C                 -1.337    0.3226    237.0    -4.145     < .001   
+ ────────────────────────────────────────────────────────────────────────────────── 
+   Note. Comparisons are based on estimated marginal means
+
+
+version: 2.8.0 
+analyses: ancova ANOVA anovaNP anovaOneW anovaRM anovaRMNP cfa contTables contTablesPaired corrMatrix corrPart descriptives efa linReg logLinear logRegBin logRegMulti logRegOrd mancova pca propTest2 propTestN reliability ttestIS ttestOneS ttestPS 
+time series analyses:  

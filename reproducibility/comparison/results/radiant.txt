@@ -1,0 +1,28 @@
+Pairwise mean comparisons (t-test)
+Data      : d 
+Variables : group, score 
+Samples   : independent 
+Confidence: 0.95 
+Adjustment: Bonferroni 
+
+ group   mean  n n_missing    sd    se    me
+     A  9.689 80         0 2.199 0.246 0.489
+     B 11.470 80         0 1.930 0.216 0.430
+     C 12.807 80         0 1.982 0.222 0.441
+
+ Null hyp. Alt. hyp.          diff   p.value    
+ A = B     A not equal to B   -1.781 < .001  ***
+ A = C     A not equal to C   -3.118 < .001  ***
+ B = C     B not equal to C   -1.337 < .001  ***
+
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+
+ radiant.data 1.6.9 | time series or assumption tests:  
+
+ radiant.basics 1.6.6 | time series or assumption tests:  
+
+ radiant.model 1.6.13 | time series or assumption tests:  
+Shiny reports writing code (update_report calls):
+  radiant.data 7 
+  radiant.basics 9 
+  radiant.model 16 

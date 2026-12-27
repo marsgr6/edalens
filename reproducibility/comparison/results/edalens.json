@@ -1,0 +1,99 @@
+{
+ "version": "0.6.2",
+ "compare_tables": {
+  "groups": [
+   {
+    "group": "A",
+    "n": 80,
+    "Mean": 9.689335000000002,
+    "SD": 2.198568598268232,
+    "Median": 9.8012
+   },
+   {
+    "group": "B",
+    "n": 80,
+    "Mean": 11.47005875,
+    "SD": 1.930388944916709,
+    "Median": 11.7223
+   },
+   {
+    "group": "C",
+    "n": 80,
+    "Mean": 12.807136250000003,
+    "SD": 1.9815174429639952,
+    "Median": 12.816749999999999
+   }
+  ],
+  "pairwise": [
+   {
+    "Comparison": "B - A",
+    "Difference": 1.7807237499999982,
+    "Lower": 1.0066538933803875,
+    "Upper": 2.554793606619609,
+    "p-value (adj.)": 5.964284379711415e-07,
+    "Significant": true
+   },
+   {
+    "Comparison": "C - A",
+    "Difference": 3.117801250000001,
+    "Lower": 2.3347851015914047,
+    "Upper": 3.9008173984085976,
+    "p-value (adj.)": 0.0,
+    "Significant": true
+   },
+   {
+    "Comparison": "C - B",
+    "Difference": 1.337077500000003,
+    "Lower": 0.6052901495709688,
+    "Upper": 2.068864850429037,
+    "p-value (adj.)": 8.026023786245062e-05,
+    "Significant": true
+   }
+  ],
+  "assumptions": [
+   {
+    "group": "A",
+    "n": 80,
+    "Shapiro-Wilk W": 0.9763757003778774,
+    "p-value": 0.14476273206980145,
+    "Looks normal": true
+   },
+   {
+    "group": "B",
+    "n": 80,
+    "Shapiro-Wilk W": 0.9697790970689318,
+    "p-value": 0.05493938991264895,
+    "Looks normal": true
+   },
+   {
+    "group": "C",
+    "n": 80,
+    "Shapiro-Wilk W": 0.991447421388522,
+    "p-value": 0.8784119691654368,
+    "Looks normal": true
+   }
+  ]
+ },
+ "compare_values": {
+  "result": "TestResult(test=\"Welch's ANOVA\", statistic=44.22369405906815, p_value=5.705732908507865e-16, effect_name='\u03b7\u00b2', effect=np.float64(0.28409573532166227), effect_label='large', groups=  group   n       Mean        SD    Median\n0     A  80   9.689335  2.198569   9.80120\n1     B  80  11.470059  1.930389  11.72230\n2     C  80  12.807136  1.981517  12.81675, notes=[], problem='', higher='')",
+  "sentence": "Welch's ANOVA: statistic = 44.2, p < 0.001 \u2192 a significant difference at \u03b1 = 0.05. Effect size \u03b7\u00b2 = 0.284 (large).",
+  "p_value": 5.705732908507865e-16,
+  "significant": true,
+  "levene": 1.4104061722980656,
+  "levene_p": 0.24608488484444252,
+  "all_normal": true
+ },
+ "exports": [
+  "to_html",
+  "Report.to_python"
+ ],
+ "tools": 36,
+ "ts_functions": [
+  "decompose",
+  "anomalies",
+  "forecast",
+  "changepoints",
+  "trend",
+  "calendar"
+ ]
+}

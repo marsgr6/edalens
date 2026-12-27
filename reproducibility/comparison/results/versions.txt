@@ -1,0 +1,8 @@
+pygwalker: numpy 2.5.5;pandas 3.1.2;pygwalker 0.5.0.5;
+dtale: dtale 3.23.0;numpy 2.5.5;pandas 3.1.2;
+ydata: numpy 2.3.5;pandas 2.3.3;ydata-profiling 4.18.4;
+sweetviz: numpy 2.5.5;pandas 3.1.2;sweetviz 2.3.3;
+autoviz: autoviz 0.1.905;numpy 2.5.5;pandas 2.3.3;
+mito: mitosheet 0.2.69;numpy 2.5.5;pandas 3.1.2;
+lux: lux-api 0.5.1;numpy 1.23.5;pandas 1.4.4;
+edalens: edalens 0.5.9;numpy 2.5.5;pandas 3.1.2;

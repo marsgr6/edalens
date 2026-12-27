@@ -1,0 +1,14 @@
+{
+ "version": "0.5.0.5",
+ "walker_has_to_code": false,
+ "export_methods": [
+  "export_chart_html",
+  "export_chart_png",
+  "export_chart_svg",
+  "last_exported_dataframe",
+  "save_chart_to_file",
+  "to_html",
+  "to_html_without_iframe"
+ ],
+ "to_html_chars": 2840880
+}
