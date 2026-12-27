@@ -23,7 +23,8 @@ Load the penguins. In **Missing Data Imputation**, click **Remove Rows with Any 
 | Figure | Page | Options |
 |---|---|---|
 | 4a | Visualization, scatter | X `bill_length_mm`, Y `bill_depth_mm`, Color `species`; Fit Methods: Polynomial (degree 1) |
-| 4b, 4c | Statistics, Compare groups | Numeric column `body_mass_g`, by `species`: the first two charts |
+| 4b | Visualization, boxes | X `sex`, Y `bill_length_mm`, Color `species`; Plot Type: violin; Overlay Swarm on |
+| 4c | Statistics, PCA | Color by `species`: the second chart |
 | 4d | Visualization, heatmap | click **Values** (z-scores, Euclidean distance, average linkage) |
 
 ## Before Figures 5 and 6: dates

@@ -22,9 +22,9 @@ TEXT_SIZE = "talk"  # "PDF text and line size" in the app.
 # The app's menu is a component that a script cannot click: use its radio version (browser mode).
 ui.in_browser = lambda: inspect.stack()[1].filename.endswith("ui.py") and inspect.stack()[1].function != "_chart_actions"
 made, real = [], ui.figure_pdf
-HEIGHT = {"density": 500, "violins": 500, "hours": 350}  # The others are 380.
+HEIGHT = {"density": 500, "hours": 350}  # The others are 380.
 WIDTH = {"hours": 1000}  # The others are drawn side by side: half the width of the page.
-BUTTON = {"pairwise": 1}  # The second chart of its page; the others are the first one.
+BUTTON = {"biplot": 1}  # The second chart of its page; the others are the first one.
 ON_TOP = dict(orientation="h", x=0, xanchor="left", y=0.99, yanchor="top", yref="container", title_text="")
 
 
@@ -34,7 +34,7 @@ def page_size(fig, context):
     fig = go.Figure(fig).update_layout(width=WIDTH.get(current, 540), height=HEIGHT.get(current, 380), title=None,
                                        margin=dict(l=75, r=10, t=10, b=45))
     fig.update_yaxes(title_standoff=8); fig.update_xaxes(title_standoff=8)
-    if current in ("density", "violins", "bills", "trend", "forecast"):  # The legend in one row above the chart.
+    if current in ("density", "violins", "bills", "biplot", "trend", "forecast"):  # The legend in one row above the chart.
         fig.update_layout(legend=ON_TOP, margin_t=40)
     if current == "bills":  # Only the species: the fitted lines and their bands have the same colors.
         species = ("Adelie", "Chinstrap", "Gentoo")
@@ -44,10 +44,9 @@ def page_size(fig, context):
         fig.for_each_yaxis(lambda a: a.update(title_text=""))
         fig.update_layout(margin=dict(l=5, r=190, t=5, b=5))
         fig.for_each_trace(lambda t: t.update(colorbar=dict(x=1.5, thickness=14)), selector=dict(type="heatmap"))
-    if current == "masses":
-        fig.update_layout(showlegend=False)
-    if current == "pairwise":
-        fig.update_layout(margin_l=170, showlegend=False)
+    if current == "biplot":  # Two arrows are almost equal: their names, one above and one below.
+        moved = {"body_mass_g": 12, "flipper_length_mm": -12}
+        fig.for_each_annotation(lambda a: a.update(yshift=moved.get(a.text, 0)))
     if current == "hours":
         fig.update_layout(margin=dict(b=75, r=10))
         fig.update_layout({axis: dict(colorbar_title_text="µg/m³") for axis in fig.layout if axis.startswith("coloraxis")})
@@ -146,22 +145,14 @@ def bills():
     return run(app)
 
 
-def compare():
+def biplot():
     data = penguins(); numeric = list(data.select_dtypes("number"))
     app = start("statistics", dict(filtered_df=data, raw_df=data, operations=[], current_numeric_cols=numeric,
                                    current_categorical_cols=[c for c in data if c not in numeric]))
     app.sidebar.radio[0].set_value("Statistics"); run(app)
-    app.radio(key="stats_section").set_value("Compare groups"); run(app)
-    control(app, "selectbox", "Numeric column").set_value("body_mass_g")
+    app.radio(key="stats_section").set_value("PCA"); run(app)
+    app.selectbox(key="stats_pca_color").set_value("species")
     return run(app)
-
-
-def masses():
-    return compare()
-
-
-def pairwise():
-    return compare()
 
 
 def hours():
@@ -183,7 +174,7 @@ def forecast():
     return run(app)
 
 
-CHARTS = [density, violins, bills, masses, pairwise, heatmap, hours, trend, forecast]
+CHARTS = [density, violins, bills, biplot, heatmap, hours, trend, forecast]
 if __name__ == "__main__":
     (HERE / "app_charts").mkdir(exist_ok=True)
     for chart in CHARTS:

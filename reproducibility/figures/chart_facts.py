@@ -28,13 +28,13 @@ print(pd.crosstab(two, p["species"]))
 side = two == pd.Series(two)[p["species"] == "Gentoo"].mode()[0]
 facts["gentoo"], facts["split_gentoo"], facts["split_others"] = int((p.species == "Gentoo").sum()), int((side & (p.species == "Gentoo")).sum()), int((side & (p.species != "Gentoo")).sum())
 
-# Body mass by species, as on the Statistics page.
-mass = eda.stats.compare(p, value="body_mass_g", group="species", posthoc="games-howell"); result = mass.values["result"]
-print(mass.values["sentence"]); assert result.test == "Welch's ANOVA" and result.p_value < 0.001
-facts["mass_statistic"], facts["mass_eta2"] = result.statistic, result.effect
-for row in mass.table("pairwise").itertuples(index=False):
-    key = "mass_" + row.Comparison.lower().replace(" - ", "_")
-    facts[key], facts[key + "_low"], facts[key + "_high"], facts[key + "_significant"] = row.Difference, row.Lower, row.Upper, row.Significant
+# The principal components, as on the Statistics page.
+pca = eda.stats.pca(p, color="species"); variance = pca.table("variance").set_index("PC")["Variance %"]
+facts["pc1"], facts["pc2"] = variance["PC1"], variance["PC2"]
+loading = pca.table("loadings").set_index("Variable")["PC1"]
+facts["pc1_flipper"], facts["pc1_mass"] = loading["flipper_length_mm"], loading["body_mass_g"]
+pc1 = pca.table("scores")["PC1"]; gentoo = p.species == "Gentoo"
+facts["pc1_others_among_gentoo"] = int((pc1[~gentoo] >= pc1[gentoo].min()).sum())
 
 raw = pd.read_csv(QUITO)
 def monthly(col):
