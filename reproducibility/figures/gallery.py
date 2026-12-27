@@ -1,7 +1,7 @@
 """Miniatures of the charts that EDALens draws, from the cases of the capsule notebook.
 
 Each miniature is the chart of one case of ``capsule/examples.ipynb``, made by the notebook's own code. The
-seven in EXTRA have their own call here: four use monthly or quarterly means, given that more points are too dense at this size.
+eight in EXTRA have their own call here: four use monthly or quarterly means, given that more points are too dense at this size.
 Only the look is changed for the small size: no titles, axis labels, numbers, legends or color
 bars, and the cells of the calendar are not square.
 Run: python gallery.py [file.pdf]
@@ -26,7 +26,7 @@ COLUMNS, WIDTH, HEIGHT = 6, 420, 300  # Miniatures per row, and the size of each
 # (case in the notebook, which of its charts, name under the miniature)
 CHARTS = [
     ("collisions", 0, "Missing values"),
-    ("means", 0, "Bars"),
+    ("intervals", 0, "Bars, 95% intervals"),
     ("shares", 0, "Stacked bars"),
     ("boxes", 0, "Box plot"),
     ("violins", 0, "Violins"),
@@ -57,11 +57,12 @@ CHARTS = [
     ("monthly_forecast", 0, "Forecast"),
 ]
 
-# Traffic collisions in New York, hourly temperature at Belisario, the penguins of Figure 4d, monthly means of PM2.5 at
+# Traffic collisions in New York, the bills of a restaurant, hourly temperature at Belisario, the penguins of Figure 4d, monthly means of PM2.5 at
 # Belisario, and quarterly means of the electricity production.
 COLLISIONS = "https://raw.githubusercontent.com/marsgr6/r-scripts/1a203db981bc508a918b1f01aff297cfdf30bb85/data/viz_data/NY_collision.csv"
 EXTRA = {
     "collisions": """eda.viz.missing(eda.clean(COLLISIONS)).figure().show()""",
+    "intervals": """eda.viz.bars(tips, x="day", y="total_bill", color="sex", agg="mean", error="ci95").figure().show()""",
     "temperature": """eda.viz.ridges(eda.clean(WEATHER), x="tmp_val", y="hour", style="overlap", peak=4).figure().show()""",
     "penguins_z": """eda.viz.heatmap(penguins, show="values", row_order="cluster", cluster_columns=True, strict=False).figure().show()""",
     "monthly_anomalies": """eda.ts.anomalies(pm25(freq="monthly"), contamination=0.05).figure().show()""",
