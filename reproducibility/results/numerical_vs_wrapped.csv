@@ -1,0 +1,9 @@
+func,compared,values,max_abs_diff,max_rel_diff
+forecast,"ets, airpassengers: statsmodels ETSModel",12,0.0,0.0
+forecast,"sarima, airpassengers: statsmodels SARIMAX",12,0.0,0.0
+forecast,"prophet, airpassengers: Prophet",12,0.0,0.0
+decompose,airpassengers: statsmodels seasonal_decompose,144,0.0,0.0
+forecast,"ets, co2: statsmodels ETSModel",12,0.0,0.0
+forecast,"sarima, co2: statsmodels SARIMAX",12,0.0,0.0
+forecast,"prophet, co2: Prophet",12,0.0,0.0
+decompose,co2: statsmodels seasonal_decompose,468,0.0,0.0

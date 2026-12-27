@@ -1,0 +1,62 @@
+% Figure 1: architecture of EDALens. Build: cd figures; pdflatex architecture.tex
+% Based on the first author's diagram of 26 December 2026.
+\documentclass[11pt,border=2pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\definecolor{ui}{HTML}{DCE6F5}
+\definecolor{uiline}{HTML}{2F5C9E}
+\definecolor{code}{HTML}{FBE3CC}
+\definecolor{codeline}{HTML}{A84F0B}
+\definecolor{band}{HTML}{F1F1F1}
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,>={Stealth[length=2.2mm]},
+  every node/.style={font=\small,align=center},
+  box/.style={draw=black!65,fill=white,rounded corners=1.5pt,inner sep=2pt},
+  front/.style={box,draw=uiline,fill=ui},
+  script/.style={box,draw=codeline,fill=code},
+  layername/.style={font=\footnotesize\itshape,text=black!70,anchor=west},
+  data/.style={->,line width=1pt,draw=black!80},
+  call/.style={->,line width=1pt,draw=uiline},
+  exports/.style={->,line width=1.6pt,draw=codeline}]
+% --- layers
+\fill[band,rounded corners=3pt] (-.15,5.2) rectangle (8.55,7.75);
+\node[layername] at (0,7.47) {Interface layer};
+\fill[band,rounded corners=3pt] (2.45,.85) rectangle (14.15,3.95);
+\node[layername] at (2.6,3.67) {Analysis layer: the Python API};
+% --- front-ends and code
+\node[front,minimum width=3.6cm,minimum height=1.6cm] (ctl) at (1.95,6.3)
+  {\textbf{Notebook controls}\\[1pt]{\footnotesize\ttfamily eda.interact}\\[-1pt]{\footnotesize ipywidgets}};
+\node[front,minimum width=4.2cm,minimum height=1.6cm] (app) at (6.2,6.3)
+  {\textbf{App}\\[1pt]{\footnotesize Streamlit (local server)}\\[-1pt]{\footnotesize or stlite (in the browser)}};
+\node[script,minimum width=3.0cm,minimum height=1.6cm] (scr) at (12.4,6.3)
+  {\textbf{Python code}\\[1pt]{\footnotesize script or notebook,}\\[-1pt]{\footnotesize run by the user}};
+\draw[exports] (app) -- (scr)
+  node[midway,above=1pt,font=\footnotesize,text=codeline] {exported code:}
+  node[midway,below=1pt,font=\footnotesize,text=codeline] {cleaning + call};
+% --- the three call the same API
+\draw[line width=1pt,draw=uiline] (ctl.south) |- (8.1,4.62) (app.south) -- (6.2,4.62) (scr.south) |- (8.1,4.62);
+\draw[call] (8.1,4.62) -- (8.1,3.95);
+\node[font=\footnotesize,anchor=south west,text=uiline] at (8.2,4.6) {call the same functions};
+% --- path of the data
+\node[box,minimum width=2.05cm,minimum height=1.3cm] (raw) at (.9,2.6) {\textbf{Raw data}\\[1pt]{\footnotesize CSV file or}\\[-2pt]{\footnotesize data frame}};
+\node[box,minimum width=2.2cm,minimum height=1.3cm] (cln) at (3.85,2.6) {\textbf{Cleaning}\\[1pt]{\footnotesize\ttfamily eda.clean}};
+\node[box,minimum width=4.6cm,minimum height=1.3cm] (fun) at (8.1,2.6)
+  {\textbf{Analysis functions}\\[1pt]{\footnotesize\ttfamily eda.viz~~eda.stats~~eda.ts}};
+\node[box,minimum width=2.6cm,minimum height=1.3cm] (res) at (12.4,2.6) {\textbf{Result}\\[1pt]{\footnotesize figures, tables,}\\[-2pt]{\footnotesize values, notes}};
+\draw[data] (raw) -- (cln);
+\draw[data] (cln) -- (fun);
+\draw[data] (fun) -- (res);
+\node[font=\footnotesize,text=black!75,anchor=west] at (2.6,1.3)
+  {Built on pandas, Plotly, SciPy, statsmodels, scikit-learn, Prophet};
+% --- outputs
+\node[box,minimum width=3.7cm,minimum height=1.05cm] (cha) at (8.1,-.45) {\textbf{Charts and tables}};
+\node[box,minimum width=3.0cm,minimum height=1.05cm] (rep) at (12.4,-.45) {\textbf{Report}\\[-1pt]{\footnotesize HTML or PDF}};
+\draw[data] (res.south) -- (rep.north);
+\draw[data] (12.4,.45) -| (cha.north);
+% --- the report as a script
+\draw[exports] (rep.east) -- (14.6,-.45) |- (scr.east);
+\node[font=\footnotesize,text=codeline,rotate=90,anchor=south] at (15.05,2.6) {exported as a script};
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,22 @@
+{
+ "tool": "ydata",
+ "html_chars": 898948,
+ "json": true,
+ "mentions": {
+  "stationary": true,
+  "seasonal": true,
+  "Shapiro": false,
+  "ANOVA": false,
+  "forecast": false,
+  "anomal": false
+ },
+ "public_methods": [
+  "to_expectation_suite",
+  "to_file",
+  "to_html",
+  "to_json",
+  "to_notebook_iframe",
+  "to_widgets"
+ ],
+ "runs": true
+}

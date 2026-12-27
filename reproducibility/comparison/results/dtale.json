@@ -1,0 +1,23 @@
+{
+ "build_column": true,
+ "filter": true,
+ "grid_code": "# DISCLAIMER: 'df' refers to the data you passed in when calling 'dtale.show'\n\nimport pandas as pd\n\nif isinstance(df, (pd.DatetimeIndex, pd.MultiIndex)):\n\tdf = df.to_frame(index=False)\n\n# remove any pre-existing indices for ease of use in the D-Tale code, but this is not required\ndf = df.reset_index().drop('index', axis=1, errors='ignore')\ndf.columns = [str(c) for c in df.columns]  # update columns to strings in case they are numbers\n\ndf.loc[:, 'double'] = df['score'] + df['score']\ndf = df.query(\"\"\"`score` > 10\"\"\")\n",
+ "grid_code_runs_and_matches": true,
+ "normality": {
+  "shapiroWilk": {
+   "pvalue": 0.09371058345437888,
+   "statistic": 0.9899167737456367
+  },
+  "jarqueBera": {
+   "pvalue": 0.20695089929309146,
+   "statistic": 3.150547430672278
+  }
+ },
+ "normality_code": true,
+ "correlation_code": true,
+ "stl": true,
+ "stl_error": null,
+ "stl_answer_has_code": false,
+ "routes_naming_a_group_test": [],
+ "n_routes": 106
+}

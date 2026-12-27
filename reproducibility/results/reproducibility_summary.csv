@@ -1,0 +1,89 @@
+kind,cleaned,page,section,output,differs,match
+edalens,False,statistics,Compare groups,figure,0,42
+edalens,False,statistics,Compare groups,table,0,28
+edalens,False,statistics,Compare groups: paired,figure,0,16
+edalens,False,statistics,Compare groups: paired,table,0,9
+edalens,False,statistics,Compare groups: weekdays,figure,0,8
+edalens,False,statistics,Compare groups: weekdays,table,0,4
+edalens,False,statistics,Correlations,figure,0,4
+edalens,False,statistics,Correlations,table,0,3
+edalens,False,statistics,Distributions,figure,0,64
+edalens,False,statistics,Distributions,table,0,13
+edalens,False,statistics,Outliers,table,0,3
+edalens,False,statistics,PCA,figure,0,45
+edalens,False,statistics,PCA,table,0,30
+edalens,False,statistics,Summary,table,0,2
+edalens,False,timeseries,Anomaly Detection,figure,0,28
+edalens,False,timeseries,Calendar Heatmap,figure,0,28
+edalens,False,timeseries,Changepoint Analysis,figure,0,32
+edalens,False,timeseries,Decomposition & ACF/PACF,figure,0,40
+edalens,False,timeseries,Forecasting,figure,0,38
+edalens,False,timeseries,Heatmap Profiles,figure,0,44
+edalens,False,timeseries,Temporal Profiles,figure,0,24
+edalens,False,timeseries,Time Series Visualization,figure,0,20
+edalens,False,timeseries,Trend Analysis,figure,0,16
+edalens,False,timeseries,Trend Analysis,table,0,16
+edalens,False,visualization,bars,figure,0,29
+edalens,False,visualization,boxes,figure,0,21
+edalens,False,visualization,candlestick,figure,0,11
+edalens,False,visualization,catplot,figure,0,26
+edalens,False,visualization,clustermap,figure,0,23
+edalens,False,visualization,correlation,figure,0,22
+edalens,False,visualization,density 1,figure,0,19
+edalens,False,visualization,density 2,figure,0,39
+edalens,False,visualization,heatmap,figure,0,23
+edalens,False,visualization,histogram,figure,0,25
+edalens,False,visualization,lineplot,figure,0,38
+edalens,False,visualization,missingno,figure,0,4
+edalens,False,visualization,pairplot,figure,0,5
+edalens,False,visualization,regression,figure,0,56
+edalens,False,visualization,ridges,figure,0,15
+edalens,False,visualization,scatter,figure,0,50
+edalens,False,visualization,waterfall,figure,0,11
+edalens,True,statistics,Compare groups,figure,0,45
+edalens,True,statistics,Compare groups,table,0,30
+edalens,True,statistics,Correlations,figure,0,4
+edalens,True,statistics,Correlations,table,0,3
+edalens,True,statistics,Distributions,figure,0,68
+edalens,True,statistics,Distributions,table,0,14
+edalens,True,statistics,Outliers,table,0,3
+edalens,True,statistics,PCA,figure,0,45
+edalens,True,statistics,PCA,table,0,30
+edalens,True,statistics,Summary,table,0,2
+edalens,True,visualization,bars,figure,0,36
+edalens,True,visualization,boxes,figure,0,28
+edalens,True,visualization,candlestick,figure,0,13
+edalens,True,visualization,catplot,figure,0,32
+edalens,True,visualization,clustermap,figure,0,23
+edalens,True,visualization,correlation,figure,0,22
+edalens,True,visualization,density 1,figure,0,24
+edalens,True,visualization,density 2,figure,0,42
+edalens,True,visualization,heatmap,figure,0,23
+edalens,True,visualization,histogram,figure,0,30
+edalens,True,visualization,lineplot,figure,0,50
+edalens,True,visualization,missingno,figure,0,4
+edalens,True,visualization,pairplot,figure,0,7
+edalens,True,visualization,regression,figure,0,61
+edalens,True,visualization,ridges,figure,0,18
+edalens,True,visualization,scatter,figure,0,55
+edalens,True,visualization,waterfall,figure,0,12
+plotly,False,visualization,bars,figure,0,26
+plotly,False,visualization,boxes,figure,3,17
+plotly,False,visualization,catplot,figure,1,16
+plotly,False,visualization,clustermap,figure,0,1
+plotly,False,visualization,correlation,figure,0,13
+plotly,False,visualization,heatmap,figure,0,13
+plotly,False,visualization,histogram,figure,1,23
+plotly,False,visualization,lineplot,figure,4,27
+plotly,False,visualization,regression,figure,0,1
+plotly,False,visualization,scatter,figure,0,38
+plotly,True,visualization,bars,figure,0,33
+plotly,True,visualization,boxes,figure,3,24
+plotly,True,visualization,catplot,figure,1,23
+plotly,True,visualization,clustermap,figure,0,1
+plotly,True,visualization,correlation,figure,0,13
+plotly,True,visualization,heatmap,figure,0,13
+plotly,True,visualization,histogram,figure,1,28
+plotly,True,visualization,lineplot,figure,4,40
+plotly,True,visualization,regression,figure,0,1
+plotly,True,visualization,scatter,figure,0,43
