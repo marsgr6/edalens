@@ -45,7 +45,7 @@ assert np.allclose(paired[["Difference", "Lower", "Upper"]], weekly[["difference
 
 name = lambda station: station[:-5].title()
 RED, BLUE, GREY = "#c0392b", "#8fa9c4", "#d9dde2"
-plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False, "axes.titlesize": 8, "axes.titlelocation": "left"})
+plt.rcParams.update({"font.size": 8, "pdf.fonttype": 42, "axes.spines.top": False, "axes.spines.right": False, "axes.titlesize": 8, "axes.titlelocation": "left"})
 fig, ((hours, weeks), (top, low)) = plt.subplots(2, 2, figsize=(7.4, 5.2), width_ratios=[1, 1.05])
 for day, color in (("Weekday", "#1f6f8b"), ("Weekend", "#e08a1e")):
     hours.plot(lines[day].sort_index(), "o-", color=color, ms=3, lw=1.3, label=day + "s")
