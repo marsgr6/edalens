@@ -38,6 +38,46 @@ def test_value_rows_share_one_scale_and_keep_their_order(pulses):
     assert np.allclose(drawn[3].customdata, pulses[pulses.pulse == 3].signal)
 
 
+def test_labels_sit_where_their_lines_start_when_the_curve_dips():
+    """Humidity by hour: high at both ends, low at midday, and not equally high every week."""
+    hours = np.arange(24)
+    dip = np.exp(-((hours - 13) ** 2) / 12)
+    data = pd.concat(
+        pd.DataFrame({"week": w, "hour": hours, "hum": 80 + w % 4 - 40 * dip})
+        for w in range(1, 54)
+    )
+    fig = eda.viz.ridges(
+        data, x="hour", y="week", value="hum", style="overlap", peak=6
+    ).figures["chart"]
+    starts = {t.name: t.y[0] for t in lines(fig)}
+    axis = fig.layout.yaxis
+    assert len(axis.ticktext) > 10
+    for label, position in zip(axis.ticktext, axis.tickvals):
+        assert position == pytest.approx(starts[label])
+    pixels = (fig.layout.height - 140) / (axis.range[1] - axis.range[0])
+    assert np.diff(sorted(axis.tickvals)).min() * pixels > 12  # They do not overlap.
+
+
+def test_no_label_for_a_line_whose_start_is_hidden():
+    """Row b starts above row a and covers it there, so only b and c get a label."""
+    data = pd.DataFrame(
+        {"row": list("aabbcc"), "x": [0, 1] * 3, "v": [2.0, 9, 8, 0, 2, 1]}
+    )
+    fig = eda.viz.ridges(
+        data, x="x", y="row", value="v", style="overlap", peak=5
+    ).figures["chart"]
+    assert list(fig.layout.yaxis.ticktext) == ["b", "c"]
+
+
+def test_labels_stay_at_the_base_of_upward_peaks_and_densities(pulses):
+    options = dict(x="ms", y="pulse", style="overlap", spacing=20)
+    for value in ("signal", None):
+        fig = eda.viz.ridges(pulses, value=value, **options).figures["chart"]
+        np.testing.assert_allclose(
+            fig.layout.yaxis.tickvals, range(119, -1, -1), atol=0.01
+        )
+
+
 def test_each_row_covers_the_rows_behind_it(pulses):
     fig = eda.viz.ridges(
         pulses, x="ms", y="pulse", value="signal", style="overlap", dark=True

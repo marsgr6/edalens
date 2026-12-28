@@ -3,6 +3,12 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## Unreleased
+
+- Fixed: in the overlapping ridges of a `value`, the row labels sat below their lines when the
+  curves dip instead of peaking, e.g. humidity by hour. Each label is now
+  where its line starts, and lines that start hidden behind another have no label.
+
 ## 0.6.2 (2026-12-26)
 
 - Fixed: the seasonal decomposition and its ACF and PACF ignored the summarization frequency and
