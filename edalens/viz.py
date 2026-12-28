@@ -1815,7 +1815,7 @@ def _ridge_rows(data, x, y, value, hue, y_levels, result) -> list:
 
 
 def _overlap_figure(
-    rows, hues, palette, by_row_color, peak, spacing, dark, value_name
+    rows, hues, palette, by_row_color, peak, spacing, dark, value_name, align_labels
 ) -> go.Figure:
     """The rows in one panel, first at the top; each one covers the rows behind it."""
     ink, paper = ("white", "black") if dark else ("black", "white")
@@ -1825,14 +1825,19 @@ def _overlap_figure(
     spacing = spacing or min(80, max(6, 600 / (n + peak)))
     fig = go.Figure()
     named = set()
+    label_at = {}
     for idx, (label, curves) in enumerate(rows):
         base = n - 1 - idx
+        label_at[idx] = base
         curves = [c for c in curves if len(c[1])]
         if not curves:
             continue
         # One shape under the row's highest curve, in the background colour.
         x_values = curves[0][1]
         top = np.max([np.nan_to_num(c[2]) for c in curves], axis=0)
+        if align_labels:  # Where the line starts, which is not the base when it dips.
+            starts = [c[2][np.isfinite(c[2])][:1] for c in curves]
+            label_at[idx] = base + peak * float(np.mean(np.concatenate(starts)))
         fig.add_trace(
             go.Scatter(
                 x=np.concatenate([x_values, x_values[::-1]]),
@@ -1869,8 +1874,15 @@ def _overlap_figure(
             named.add(hue)
     if not fig.data:
         raise EDALensError("No row has enough values to draw a curve.")
-    # A label every few rows when they would not fit (about 14 pixels each).
-    shown = range(0, n, max(1, int(np.ceil(14 / spacing))))
+    # Leave out the labels that would not fit (about 14 pixels each), and those of lines that
+    # start hidden behind a row in front.
+    shown = []
+    for idx, position in label_at.items():
+        hidden = any(label_at[i] > position for i in range(idx + 1, n))
+        if not hidden and all(
+            abs(position - label_at[i]) * spacing >= 13.99 for i in shown
+        ):
+            shown.append(idx)
     fig.update_layout(
         width=900,
         height=max(300, int(spacing * (n + peak)) + 140),
@@ -1891,7 +1903,7 @@ def _overlap_figure(
         showline=True, linecolor=ink, ticks="outside", tickcolor=ink, **axis
     )
     fig.update_yaxes(
-        tickvals=[n - 1 - i for i in shown],
+        tickvals=[label_at[i] for i in shown],
         ticktext=[rows[i][0] for i in shown],
         range=[-0.5, n - 1 + peak * 1.05],
         automargin=True,
@@ -2037,6 +2049,7 @@ def ridges(
             spacing,
             dark,
             value or "Density",
+            align_labels=value is not None,
         )
         fig.update_layout(title=title)
         fig.update_xaxes(title=x_title)
