@@ -1,6 +1,6 @@
 # Results
 
-EDALens 0.6.2 from PyPI, 26 December 2026, on an Apple M4 with 16 GB (versions in `environment.csv`).
+EDALens 0.6.4 from PyPI, 28 December 2026, on an Apple M4 with 16 GB (versions in `environment.csv`).
 
 | File | What it has |
 |---|---|
