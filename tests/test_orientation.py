@@ -275,6 +275,7 @@ def test_coming_from_a_scatter_starts_upright(data):
     "name, start", [("bars", ("day", None)), ("boxes", (None, "tip"))]
 )
 def test_the_notebook_menus_offer_none_and_start_on_a_chart(data, name, start):
+    pytest.importorskip("ipywidgets")  # Optional: edalens[widgets].
     from edalens import tools, widgets
 
     tool = tools.get(f"viz.{name}")
