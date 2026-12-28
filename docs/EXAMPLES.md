@@ -155,6 +155,13 @@ eda.viz.bars(df, x="island", y="body_mass_g", agg="mean", color="species").figur
 # Flipper length per species and sex, as violins
 eda.viz.boxes(df, x="species", y="flipper_length_mm", color="sex", kind="violin").figure().show()
 
+# Horizontal: put the category in y, and the number (or nothing, to count) in x
+eda.viz.bars(df, y="species").figure().show()
+eda.viz.boxes(df, x="flipper_length_mm", y="species").figure().show()
+
+# One box of all the values: vertical with y, horizontal with x
+eda.viz.boxes(df, x="flipper_length_mm").figure().show()
+
 # Distribution of flipper length per species
 eda.viz.histogram(df, x="flipper_length_mm", color="species", stat="density").figure().show()
 

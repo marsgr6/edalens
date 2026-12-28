@@ -155,14 +155,14 @@ PLOTS = {
             "bars",
             "bars",
             "comparisons",
-            [("x", (CAT, DATE), True), ("y", (NUM,)), ("color", (CAT,))],
+            [("x", (CAT, DATE, NUM)), ("y", (NUM, CAT, DATE)), ("color", (CAT,))],
             True,
         ),
         _spec(
             "boxes",
             "boxes",
             "comparisons",
-            [("x", (CAT,)), ("y", (NUM,), True), ("color", (CAT,))],
+            [("x", (CAT, NUM)), ("y", (NUM, CAT)), ("color", (CAT,))],
             True,
         ),
         _spec(
@@ -282,9 +282,9 @@ FAMILIES = {
 }
 SAMPLED_PLOTS = tuple(n for n, s in PLOTS.items() if s.sampled)
 FACET_PLOTS = tuple(n for n, s in PLOTS.items() if s.facets)
+# Either axis takes the categories or the numbers, and that decides the direction (axis_roles).
+_EITHER_WAY = ("bars", "boxes")
 _X_CATEGORICAL = (
-    "bars",
-    "boxes",
     "catplot",
     "lineplot",
     "heatmap",
@@ -324,14 +324,26 @@ def allowed_columns(
     categorical = (
         core.categorical_columns(frame) if categorical is None else list(categorical)
     )
+    if plot in _EITHER_WAY and role in ("x", "y"):
+        groups = categorical[:]
+        if (
+            plot == "bars"
+        ):  # Datetime columns too: they can be grouped by month, year...
+            groups += [
+                c
+                for c in columns
+                if pd.api.types.is_datetime64_any_dtype(frame[c]) and c not in groups
+            ]
+        first, last = (groups, numeric) if role == "x" else (numeric, groups)
+        options = first + [c for c in last if c not in first]
+        return [None] + (options if strict and options else columns[:])
     if not strict:
         options = columns[:]
     elif role == "x":
         if plot in _X_CATEGORICAL:
             options = categorical[:] if categorical else columns[:]
-            if plot in (
-                "bars",
-                "lineplot",
+            if (
+                plot == "lineplot"
             ):  # Datetime columns too: dates can be grouped by month, year...
                 options += [
                     c
@@ -347,18 +359,62 @@ def allowed_columns(
             options = numeric[:] if numeric else columns[:]
     elif plot == "ridges":
         options = categorical[:] if categorical else columns[:]
-    else:  # Boxes need a numeric Y (the distribution); X is an optional grouping.
+    else:
         options = numeric[:] if numeric else columns[:]
     options = options or columns[:]
-    if role == "x" and plot in ("boxes", "heatmap"):
-        options = [None] + [c for c in options if c is not None]
-    if (
-        role == "y" and plot == "bars"
-    ):  # Y None: count rows per X; a numeric Y: aggregate it.
+    if role == "x" and plot == "heatmap":
         options = [None] + [c for c in options if c is not None]
     if role == "y" and plot in ("histogram", "density 1"):
         options = [None]
     return options
+
+
+def axis_roles(plot: str, frame: pd.DataFrame, x, y, strict: bool = True) -> tuple:
+    """(category column or None, number column or None, horizontal) of "bars" or "boxes".
+
+    The side that holds the number is the side the bars or boxes extend along: a number in X
+    draws them horizontally. A side set to None has no categories (one box, one bar) or, for
+    bars of a category, no number (rows are counted).
+    """
+    plot = plot_name(plot)
+    numeric = core.numeric_columns(frame)
+    if plot == "boxes":
+        if y in numeric:
+            return x, y, False
+        if x in numeric:
+            return y, x, True
+        raise EDALensError(
+            "Boxes and violins need a number in X or Y. Choose a numeric column for one of them; "
+            "the other can be a category or None."
+        )
+    if x is None and y is None:
+        raise EDALensError("Choose X or Y: a category to count its rows, or a number.")
+
+    def is_number(column):
+        return column is not None and pd.api.types.is_numeric_dtype(frame[column])
+
+    groups = [
+        c for c in allowed_columns("bars", "x", frame) if c not in (None, *numeric)
+    ]
+    # With "strict=False", or without any category in the data, numbers in X act as categories.
+    loose = not strict or not groups
+    if y is None:
+        horizontal = not (x in groups or loose)
+        return (None, x, True) if horizontal and is_number(x) else (x, None, False)
+    if x is None:
+        return (None, y, False) if is_number(y) and y not in groups else (y, None, True)
+    if is_number(y) and (x in groups or loose) and not (y in groups and is_number(x)):
+        return x, y, False
+    if is_number(x) and (y in groups or loose):
+        return y, x, True
+    if is_number(x) and is_number(y):
+        raise EDALensError(
+            f"Bars need a category, or None, in X or Y; {x!r} and {y!r} are both numbers."
+        )
+    raise EDALensError(
+        f"Bars need a number, or None, in X or Y; {x!r} and {y!r} are both categories. "
+        "Put one of them in Color to count their combinations."
+    )
 
 
 def check_mapping(plot: str, frame: pd.DataFrame, strict: bool = True, **roles) -> None:
@@ -510,7 +566,7 @@ def _x_dates(values, dayfirst):
 # -- Comparisons ---------------------------------------------------------------------------
 def bars(
     data,
-    x,
+    x=None,
     y=None,
     *,
     color=None,
@@ -528,12 +584,16 @@ def bars(
     palette=None,
     strict=True,
 ) -> Result:
-    """Bars of rows counted per ``x`` (``y`` None), or of numeric ``y`` aggregated per ``x``.
+    """Bars of rows counted per category, or of a number aggregated per category.
+
+    What ``x`` and ``y`` hold decides the direction, as in seaborn: a category in ``x`` draws
+    vertical bars and in ``y`` horizontal ones. The other side is None (rows are counted) or
+    the number to aggregate. A number alone is one bar, or one per ``color``.
 
     ``kind``: "bars" or "heatmap" (X crossed with ``color``). ``agg``: "sum" (default),
     "mean", "median", "min", "max" or "count". ``scale``: "values", "total", "within_x"
-    or "within_color" (percentages, for sum and count). ``error``: "none", "sd" or "ci95"
-    (with mean). A date ``x`` is grouped by ``date_group``: "week", "month", "quarter", "year".
+    or "within_color" (percentages, for sum and count; "within_x": within each category). ``error``: "none", "sd" or "ci95"
+    (with mean). A date category is grouped by ``date_group``: "week", "month", "quarter", "year".
     """
     params = dict(
         x=x,
@@ -564,13 +624,16 @@ def bars(
         facet_col=facet_col,
         facet_row=facet_row,
     )
-    var_x, var_y, hue = x, y, color
-    if var_y is not None and not pd.api.types.is_numeric_dtype(frame[var_y]):
-        raise EDALensError(
-            f"Bars need a numeric Y to aggregate; '{var_y}' is not numeric. "
-            "Choose a numeric Y, or None to count rows."
-        )
+    # From here on var_x is the category and var_y the number, whichever axis they are on.
+    var_x, var_y, horizontal = axis_roles("bars", frame, x, y, strict)
+    hue = color
     tplot = _choice("kind", kind, {"bars": "bars", "heatmap": "heatmap"})
+    single = var_x is None
+    if single:  # One bar: every row is in the same category.
+        if tplot == "heatmap":
+            raise EDALensError("The heatmap needs a category in X or Y.")
+        var_x = free_name("all", list(frame.columns))
+        frame = frame.assign(**{var_x: str(var_y)})
     aggregation = (
         "Count" if var_y is None else _choice("agg", agg or "sum", BAR_AGG_IDS)
     )
@@ -615,7 +678,8 @@ def bars(
     if summary.empty:
         raise EDALensError("No rows have values for the chosen X, color and facets.")
     if percent:
-        value_label = f"{scale} (%)"
+        scale_name = scale.replace("within X", "within Y") if horizontal else scale
+        value_label = f"{scale_name} (%)"
     elif var_y is None:
         value_label = "Count"
     else:
@@ -623,9 +687,9 @@ def bars(
     what = "Rows" if var_y is None else f"{aggregation} of {var_y}"
     by_x = f"{var_x} ({group.lower()})" if group and group != "As is" else var_x
     title = (
-        f"{what} by {by_x}"
-        + (f" and {hue}" if hue and hue != var_x else "")
-        + (f" · {scale}" if percent else "")
+        (what if single else f"{what} by {by_x}")
+        + (f"{' by' if single else ' and'} {hue}" if hue and hue != var_x else "")
+        + (f" · {scale_name}" if percent else "")
     )
 
     if tplot == "bars":
@@ -643,11 +707,14 @@ def bars(
             title=title,
             palette=PALETTE_,
             date_group=group,
+            horizontal=horizontal,
+            single=single,
         )
     else:
         if hue is None or hue == var_x:
             raise EDALensError(
-                "Choose a Color (hue) other than X: the heatmap crosses X with it."
+                f"Choose a Color (hue) other than {'Y' if horizontal else 'X'}: the heatmap crosses "
+                f"{'Y' if horizontal else 'X'} with it."
             )
         if group:  # Readable row labels in date order.
             summary = summary.sort_values(var_x)
@@ -686,6 +753,10 @@ def bars(
         stacked=stacked,
         date_group=group,
         x_dates=x_dates is not None,
+        category=var_x,
+        number=var_y,
+        horizontal=horizontal,
+        single=single,
     )
     return result
 
@@ -706,12 +777,15 @@ def boxes(
     palette=None,
     strict=True,
 ) -> Result:
-    """Boxes (or violins, ``kind="violin"``) of numeric ``y`` per category of ``x``.
+    """Boxes (or violins, ``kind="violin"``) of a number per category.
+
+    What ``x`` and ``y`` hold decides the direction, as in seaborn: the number in ``y`` draws
+    vertical boxes and in ``x`` horizontal ones. The other side is a category or None (one
+    box, or one per ``color``).
 
     ``points``: overlay every point. ``interval``: mark each group's mean ± a CI
     (0.68, 0.95 or 0.99) as "points" with error bars or a "band" joining the
-    categories (default: points with a color or facets, else band). With
-    ``strict=False``, a numeric ``x`` and a categorical ``y`` draw horizontal boxes.
+    categories (default: points with a color or facets, else band).
     """
     params = dict(
         x=x,
@@ -740,39 +814,17 @@ def boxes(
     )
     data = frame
     PALETTE_ = _palette(palette)
-    numeric_cols, categorical_cols = (
-        core.numeric_columns(frame),
-        core.categorical_columns(frame),
-    )
-    var_x_used, var_y_used, hue_used = x, y, color
-    facet_col_used, facet_row_used = facet_col, facet_row
+    categorical_cols = core.categorical_columns(frame)
+    hue_used, facet_col_used, facet_row_used = color, facet_col, facet_row
     notes = []
-    x_is_numeric = var_x_used is not None and var_x_used in numeric_cols
-    y_is_numeric = var_y_used is not None and var_y_used in numeric_cols
-    if strict:
-        if not y_is_numeric:
-            raise EDALensError(
-                "Boxplots require a numeric Y variable. Please select a numeric column for Y."
-            )
-        if var_x_used is not None and var_x_used not in categorical_cols:
-            notes.append(
-                f"X variable '{var_x_used}' is not categorical. Treating as no grouping (single box)."
-            )
-            var_x_used = None
-        orientation, num_var, cat_var = "v", var_y_used, var_x_used
-    else:
-        if not (x_is_numeric or y_is_numeric):
-            raise EDALensError("At least one of X or Y must be numeric for a boxplot.")
-        orientation = "h" if (x_is_numeric and not y_is_numeric) else "v"
-        num_var = var_x_used if orientation == "h" else var_y_used
-        cat_var = var_y_used if orientation == "h" else var_x_used
-        if num_var is None or (
-            num_var not in numeric_cols
-            and not pd.api.types.is_numeric_dtype(data[num_var])
-        ):
-            raise EDALensError(
-                "Could not determine a numeric variable for the boxplot distribution."
-            )
+    cat_var, num_var, horizontal = axis_roles("boxes", frame, x, y, strict)
+    orientation = "h" if horizontal else "v"
+    if strict and cat_var is not None and cat_var not in categorical_cols:
+        notes.append(
+            f"{'Y' if horizontal else 'X'} variable '{cat_var}' is not categorical. "
+            "Treating as no grouping (single box)."
+        )
+        cat_var = None
     tplot = _choice("kind", kind, {"box": "boxplot", "violin": "violin"})
     swarm_points = bool(points)
     band_interval = interval is not None
@@ -915,6 +967,10 @@ def boxes(
                     if grouped
                     else {}
                 )
+                if (
+                    grouped and orientation == "h"
+                ):  # Side by side along Y, as the boxes.
+                    group["orientation"] = "h"
                 if as_points:
                     err = [h - m for h, m in zip(hi, means)]
                     bar = dict(
@@ -1147,6 +1203,14 @@ def boxes(
                     boxgap=GROUP_GAP,
                     violingap=GROUP_GAP,
                 )
+    if horizontal:  # The first category, or color, at the top.
+        fig.update_yaxes(autorange="reversed")
+        if cat_var in category_orders:
+            present = levels(plot_data[cat_var])
+            fig.update_yaxes(
+                categoryorder="array",
+                categoryarray=[c for c in category_orders[cat_var] if c in present],
+            )
 
     title = f"{'Boxplot' if tplot == 'boxplot' else 'Violin plot'} of {num_var}" + (
         f" by {cat_var}" if cat_var else ""
@@ -1155,7 +1219,11 @@ def boxes(
     for text in notes:
         result.note("warning", text, "x_not_categorical")
     result.values.update(
-        category_orders=category_orders, single=single_var, x_used=var_x_used
+        category_orders=category_orders,
+        single=single_var,
+        x_used=num_var if horizontal else cat_var,
+        y_used=cat_var if horizontal else num_var,
+        horizontal=horizontal,
     )
     return result
 

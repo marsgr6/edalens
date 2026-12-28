@@ -128,6 +128,7 @@ def visualization(plots=None):
     def handle_plot_change():
         new_plot = st.session_state.get("_plot_type_selector", st.session_state.viz_state.get("plot_type", "bars"))
         state = st.session_state.viz_state
+        old_plot, old_y = state["plot_type"], state["y"]
         state["plot_type"] = new_plot
         # What the outgoing plot showed counts as a choice, unless the last switch filled it in.
         auto = st.session_state.get("viz_auto", {})
@@ -141,11 +142,23 @@ def visualization(plots=None):
             # Recent choices in this role, then in the other role (a numeric Y can become X).
             return next((c for c in candidates if c in options and c != "None"), fallback)
 
+        # Bars and boxes take categories and numbers on both axes. They start upright (categories
+        # in X), or horizontal when they come from a horizontal one.
+        either_way = ("bars", "boxes")
+        across = new_plot in either_way and old_plot in either_way and old_y not in (None, "None", *numeric_cols)
+        if new_plot in either_way:
+            numbers = [c for c in numeric_cols if c in x_opts] or x_opts
+            groups = [c for c in x_opts if c not in numeric_cols and c != "None"] or x_opts
+            x_opts, y_opts = (numbers, groups) if across else (groups, numbers)
         x_fallback = "None" if new_plot == "heatmap" else next((c for c in x_opts if c != "None"), "None")
         state["x"] = pick(x_opts, [*memory["x"], *memory["y"]], x_fallback)
         if new_plot in ['histogram', 'density 1', 'bars']:
             # No Y (bars start as a count plot; pick a numeric Y to aggregate it).
             state["y"] = "None"
+            if across:  # A horizontal count plot.
+                state["x"], state["y"] = "None", old_y
+        elif across:
+            state["y"] = old_y if old_y in y_opts else y_opts[0]
         else:
             # Two-variable plots need a Y other than X when there is one.
             y_candidates = [c for c in [*memory["y"], *memory["x"]] if c != state["x"]]
@@ -259,8 +272,11 @@ def visualization(plots=None):
     size_opts = ["None"] + (data.columns.tolist() if risk_it_all else numeric_cols)
     
     # Safely retrieve states for index mapping
-    s_x = st.session_state.viz_state["x"] if st.session_state.viz_state["x"] in x_opts else (x_opts[0] if x_opts else None)
-    s_y = st.session_state.viz_state["y"] if st.session_state.viz_state["y"] in y_opts else (y_opts[0] if y_opts else None)
+    # Bars start on a category in X and boxes on a number in Y, not on None.
+    first_x, first_y = (next((c for c in opts if c != "None" or current_plot != plot), None)
+                        for plot, opts in (("bars", x_opts), ("boxes", y_opts)))
+    s_x = st.session_state.viz_state["x"] if st.session_state.viz_state["x"] in x_opts else first_x
+    s_y = st.session_state.viz_state["y"] if st.session_state.viz_state["y"] in y_opts else first_y
     s_color = st.session_state.viz_state["color"] if st.session_state.viz_state["color"] in cat_opts else "None"
     s_facet_c = st.session_state.viz_state["facet_col"] if st.session_state.viz_state["facet_col"] in cat_opts else "None"
     s_facet_r = st.session_state.viz_state["facet_row"] if st.session_state.viz_state["facet_row"] in cat_opts else "None"
@@ -376,6 +392,14 @@ def visualization(plots=None):
             st.warning(str(exc))
             return None
 
+    def axis_roles():
+        """(category, number, horizontal) of the chosen X and Y; a warning (and None) if they cannot be drawn."""
+        try:
+            return viz.axis_roles(plot_type, data, global_var_x, global_var_y, strict=not risk_it_all)
+        except EDALensError as exc:
+            st.warning(str(exc))
+            return None
+
     def show(result, plotly_code=None, **kwargs):
         """The chart, its notes, and the code: the EDALens call, then plotly express when there is one."""
         show_notes(result.notes, skip=("sampled",))
@@ -420,33 +444,35 @@ def visualization(plots=None):
         # Interactive plot types
         else:
             if plot_type == 'bars':
-                # Y decides the plot: none -> rows counted per X (a count plot); a numeric
-                # column -> that column aggregated per X (e.g. monthly kWh).
-                var_x = global_var_x
-                var_y = global_var_y
+                # The category (var_x) can be in X or in Y, for vertical or horizontal bars. The
+                # other side decides the plot: None -> rows counted (a count plot); a numeric
+                # column (var_y) -> that column aggregated (e.g. monthly kWh).
+                roles = axis_roles()
+                if roles is None:
+                    return
+                var_x, var_y, horizontal = roles
+                category_axis, value_axis = ("Y", "X") if horizontal else ("X", "Y")
                 hue = global_hue
                 facet_col = global_facet_col
                 facet_row = global_facet_row
-                if var_y is not None and not pd.api.types.is_numeric_dtype(data[var_y]):
-                    st.warning(f"Bars need a numeric Y to aggregate; '{var_y}' is not numeric. "
-                               "Choose a numeric Y, or None to count rows.")
-                    return
 
                 with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
                     tplot = st.selectbox("Plot Type", ["bars", "heatmap"])
                     if var_y is None:
-                        st.caption("Y is None: bars count the rows in each X category. "
-                                   "Pick a numeric Y to plot its values instead.")
+                        st.caption(f"{value_axis} is None: bars count the rows in each {category_axis} category. "
+                                   f"Pick a numeric {value_axis} to plot its values instead.")
                         aggregation = "Count"
                     else:
                         aggregation = st.selectbox(
                             f"Aggregate {var_y} per bar", BAR_AGGREGATIONS, index=0,
-                            help="Sum suits totals (monthly kWh); with one row per X it is the value itself.")
-                    scales = [s for s in BAR_SCALES if s != "Percent within color" or hue]
+                            help="Sum suits totals (monthly kWh); with one row per category it is the value itself.")
+                    scales = [s for s in BAR_SCALES
+                              if (hue or s != "Percent within color") and (var_x or s != "Percent within X")]
                     if aggregation in ADDITIVE_AGGREGATIONS:
                         scale = st.selectbox(
                             "Show as", scales, index=0,
-                            format_func=lambda s: ("Counts" if var_y is None else "Values") if s == "Values" else s,
+                            format_func=lambda s: ("Counts" if var_y is None else "Values") if s == "Values"
+                            else s.replace("within X", f"within {category_axis}"),
                             help="Percentages are taken within each facet panel.")
                     else:
                         scale = "Values"
@@ -458,10 +484,10 @@ def visualization(plots=None):
                     if hue is not None and hue != var_x: plot_data[hue] = plot_data[hue].astype(str)
                     # A date X (datetime column, or text that is all dates) is plotted on a time
                     # axis in date order, optionally grouped by week, month, quarter or year.
-                    x_dates = date_values(plot_data[var_x])
+                    x_dates = None if var_x is None else date_values(plot_data[var_x])
                     dayfirst_x = True
                     if x_dates is not None and not pd.api.types.is_datetime64_any_dtype(plot_data[var_x]):
-                        if not st.checkbox("Day First when X holds dates (e.g., 31/12/2023)", value=True):
+                        if not st.checkbox(f"Day First when {category_axis} holds dates (e.g., 31/12/2023)", value=True):
                             x_dates = date_values(plot_data[var_x], dayfirst=False)
                             dayfirst_x = False
                     date_group = None
@@ -469,10 +495,11 @@ def visualization(plots=None):
                         date_group = st.selectbox(f"Group dates in {var_x} by", list(DATE_GROUPS), index=0,
                                                   help="Month on daily readings gives monthly totals (Sum) or averages (Mean).")
                         plot_data[var_x] = group_dates(x_dates, date_group)
-                    orders = custom_orders(plot_data, [(var_x, 'X'), (hue, 'Hue'), (facet_col, 'Col'), (facet_row, 'Row')],
+                    orders = custom_orders(plot_data, [(var_x, category_axis), (hue, 'Hue'), (facet_col, 'Col'),
+                                                       (facet_row, 'Row')],
                                            skip=(var_x,) if x_dates is not None else ())
 
-                result = run(viz.bars, x=var_x, y=var_y, color=hue, facet_col=facet_col, facet_row=facet_row, kind=tplot,
+                result = run(viz.bars, x=global_var_x, y=global_var_y, color=hue, facet_col=facet_col, facet_row=facet_row, kind=tplot,
                              agg=None if var_y is None else ids(viz.BAR_AGG_IDS, aggregation),
                              scale=ids(viz.BAR_SCALE_IDS, scale), error=ids(viz.BAR_ERROR_IDS, error), stacked=stacked,
                              labels=show_labels, date_group=ids(viz.DATE_GROUP_IDS, date_group) if date_group else None,
@@ -483,9 +510,9 @@ def visualization(plots=None):
                 if tplot == "bars":
                     values = result.values
                     code = codegen.bars(
-                        var_x, var_y, hue, (facet_col, facet_row), values["aggregation"], values["scale"],
+                        values["category"], var_y, hue, (facet_col, facet_row), values["aggregation"], values["scale"],
                         values["error"], values["stacked"], values["category_orders"], result.title,
-                        values["value_label"],
+                        values["value_label"], horizontal=horizontal, single=values["single"],
                         # The CSV holds dates as text, so the code always parses them.
                         dates=codegen.dates_block(var_x, dayfirst_x, date_group) if x_dates is not None else None)
                 show(result, code)
@@ -497,21 +524,13 @@ def visualization(plots=None):
                 facet_col_used = global_facet_col
                 facet_row_used = global_facet_row
 
-                # Which column is the grouping (the tool decides the same way; see eda.viz.boxes).
-                x_is_numeric = var_x_used is not None and var_x_used in numeric_cols
-                y_is_numeric = var_y_used is not None and var_y_used in numeric_cols
-                if not risk_it_all:
-                    if not y_is_numeric:
-                        st.warning("Boxplots require a numeric Y variable. Please select a numeric column for Y.")
-                        return
-                    orientation = 'v'
-                    cat_var = var_x_used if var_x_used in categorical_cols else None
-                else:
-                    if not (x_is_numeric or y_is_numeric):
-                        st.warning("At least one of X or Y must be numeric for a boxplot.")
-                        return
-                    orientation = 'h' if (x_is_numeric and not y_is_numeric) else 'v'
-                    cat_var = var_y_used if orientation == 'h' else var_x_used
+                # A number in Y gives vertical boxes and in X horizontal ones; the other side groups.
+                roles = axis_roles()
+                if roles is None:
+                    return
+                cat_var, _, horizontal = roles
+                if not risk_it_all and cat_var not in categorical_cols:
+                    cat_var = None
 
                 with st.sidebar.expander("⚙️ Plot Configuration", expanded=False):
                     tplot = st.selectbox("Plot Type", ["boxplot", "violin"])
@@ -522,13 +541,13 @@ def visualization(plots=None):
                     busy = bool(facet_col_used or facet_row_used or hue_used)
                     ci_style = st.selectbox("Mean ± CI shown as", CI_STYLES, index=0 if busy else 1,
                                             key=f"box_ci_style_{busy}", help="Points: each group's mean with its error bar, "
-                                            "on its box. Line and band: means joined across the X categories.") \
+                                            "on its box. Line and band: means joined across the categories.") \
                         if (band_interval and cat_var) else CI_STYLES[0]
                     ci_level_value = {"68%": 0.68, "95%": 0.95, "99%": 0.99}[ci_level]
 
                     plot_data = data.copy()
                     if hue_used is not None and hue_used in plot_data.columns: plot_data[hue_used] = plot_data[hue_used].astype(str)
-                    orders = custom_orders(plot_data, [(cat_var, 'x' if orientation == 'v' else 'y'), (hue_used, 'hue'),
+                    orders = custom_orders(plot_data, [(cat_var, 'y' if horizontal else 'x'), (hue_used, 'hue'),
                                                        (facet_col_used, 'col'), (facet_row_used, 'row')])
 
                 result = run(viz.boxes, x=var_x_used, y=var_y_used, color=hue_used, facet_col=facet_col_used,
@@ -541,8 +560,8 @@ def visualization(plots=None):
                 notes = [n for n, on in (("# EDALens also marks each group's mean ± CI.", band_interval),
                                          ("# EDALens also overlays a swarm of the points.", swarm_points)) if on]
                 code = codegen.simple(
-                    "box" if tplot == "boxplot" else "violin", x=result.values["x_used"], y=var_y_used, color=hue_used,
-                    facet_col=facet_col_used, facet_row=facet_row_used, box=True if tplot == "violin" else None,
+                    "box" if tplot == "boxplot" else "violin", x=result.values["x_used"], y=result.values["y_used"],
+                    orientation="h" if horizontal else None, color=hue_used, facet_col=facet_col_used, facet_row=facet_row_used, box=True if tplot == "violin" else None,
                     category_orders=result.values["category_orders"], note="\n".join(notes) or None)
                 show(result, code, width="content" if result.values["single"] else "stretch")
 

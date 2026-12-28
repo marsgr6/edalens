@@ -38,6 +38,7 @@ class Option:
     range: Optional[tuple] = None
     columns: str = "any"
     required: bool = False
+    start: str = ""  # Column kind shown first in a menu that also offers None.
     help: str = ""
     when: Optional[Callable[[dict], bool]] = None
     widget: bool = True  # False: an argument for code, not a notebook control.
@@ -849,8 +850,8 @@ for _tool in (
         viz.bars,
         "frame",
         (
-            _col("x", "categorical", True),
-            _col("y", "numeric"),
+            _col("x", start="categorical"),
+            _col("y"),
             *_roles(None)[1:],
             Option(
                 "kind",
@@ -888,8 +889,8 @@ for _tool in (
         viz.boxes,
         "frame",
         (
-            _col("x", "categorical"),
-            _col("y", "numeric", True),
+            _col("x"),
+            _col("y", start="numeric"),
             *_roles(None)[1:],
             Option(
                 "kind",

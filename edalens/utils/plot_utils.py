@@ -928,8 +928,9 @@ BAR_LABEL_PX = 11
 HORIZONTAL_LABEL_MAX_BARS = 24
 
 
-def _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent) -> None:
-    template = "%{y:.1f}%" if percent else "%{y:.4~g}"
+def _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent, horizontal=False) -> None:
+    axis = "x" if horizontal else "y"
+    template = f"%{{{axis}:.1f}}%" if percent else f"%{{{axis}:.4~g}}"
     if stacked:
         # Inside each segment, all the same size; segments too small for it stay blank.
         fig.update_traces(texttemplate=template, textposition="inside", insidetextanchor="middle", textangle=0)
@@ -939,7 +940,7 @@ def _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, perce
     panel = [c for c in (facet_col, facet_row) if c]
     bars = summary.groupby(panel, observed=True).size().max() if panel else len(summary)
     per_row = summary[facet_col].nunique() if facet_col else 1
-    vertical = bars * per_row > HORIZONTAL_LABEL_MAX_BARS
+    vertical = not horizontal and bars * per_row > HORIZONTAL_LABEL_MAX_BARS
     fig.update_traces(
         texttemplate=template,
         textposition="outside",
@@ -948,10 +949,13 @@ def _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, perce
         constraintext="none",  # Never shrunk to the bar's width: the same size everywhere.
         cliponaxis=False,
     )
+    if horizontal and error in summary:  # At the start of the bar, away from its error bar.
+        fig.update_traces(textposition="inside", insidetextanchor="start")
     values = summary[value] + (summary[error].fillna(0) if error in summary else 0)
     top, bottom = float(values.max()), float(summary[value].min())
     if bottom >= 0 and top > 0:  # Room above the tallest bar for its label.
-        fig.update_yaxes(range=[0, top * (1.16 if vertical else 1.08)])
+        room = 1.16 if vertical or horizontal else 1.08
+        (fig.update_xaxes if horizontal else fig.update_yaxes)(range=[0, top * room])
 
 
 def bar_figure(
@@ -968,25 +972,35 @@ def bar_figure(
     title: str = "",
     palette: Sequence[str] = DEFAULT_PALETTE,
     date_group: Optional[str] = None,
+    horizontal: bool = False,
+    single: bool = False,
 ) -> go.Figure:
-    """Bars from ``bar_summary`` output; a datetime X gets a date axis."""
+    """Bars from ``bar_summary`` output; a datetime X gets a date axis. ``horizontal``: the
+    categories of ``x`` go on the Y axis, first at the top. ``single``: ``x`` has one value,
+    which is not a category to name."""
     keys = [x, hue, facet_col, facet_row]
     value, error = free_name("value", keys), free_name("error", keys)
+    spread = error if error in summary else None
+    height = 600
+    if horizontal and not facet_row:  # Room for every name when there are many.
+        height = min(max(600, 20 * summary[x].nunique() + 150), 6000)
     fig = px.bar(
         summary,
-        x=x,
-        y=value,
+        x=value if horizontal else x,
+        y=x if horizontal else value,
+        orientation="h" if horizontal else "v",
         color=hue,
         facet_col=facet_col,
         facet_row=facet_row,
-        error_y=error if error in summary else None,
+        error_x=spread if horizontal else None,
+        error_y=None if horizontal else spread,
         barmode="relative" if stacked else "group",
         category_orders=category_orders or {},
         color_discrete_sequence=palette,
         labels={value: value_label},
         title=title,
         width=800,
-        height=600,
+        height=height,
     )
     # px gives each color its own offsetgroup and aligns them across facet panels, so
     # every panel reserves a slot for every color, even colors it does not show: with
@@ -996,12 +1010,21 @@ def bar_figure(
     fig.update_traces(offsetgroup="stack" if stacked else "", alignmentgroup="")
     fig.update_layout(bargap=0.15, bargroupgap=0.05)
     if show_labels:
-        _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent)
+        _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent, horizontal)
+    category_axis = fig.update_yaxes if horizontal else fig.update_xaxes
     if pd.api.types.is_datetime64_any_dtype(summary[x]):
         if date_group in ("Week", "Month", "Year"):
-            fig.update_xaxes(tickformat=DATE_GROUPS[date_group][1])
+            category_axis(tickformat=DATE_GROUPS[date_group][1])
     elif not pd.api.types.is_numeric_dtype(summary[x]):
-        fig.update_xaxes(type="category")
+        category_axis(type="category")
+    if single:
+        category_axis(title_text="", showticklabels=False)
+    if horizontal:  # The first category, date or color at the top.
+        fig.update_yaxes(autorange="reversed")
+        if x in (category_orders or {}):
+            present = set(summary[x])
+            order = [c for c in category_orders[x] if c in present]
+            fig.update_yaxes(categoryorder="array", categoryarray=order)
     return fig
 
 
