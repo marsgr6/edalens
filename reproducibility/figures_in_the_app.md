@@ -1,9 +1,9 @@
 # How to rebuild Figures 4 to 6 in the app
 
-These steps use EDALens 0.6.2. Options that are not mentioned keep their defaults.
+These steps use EDALens 0.6.4. Options that are not mentioned keep their defaults.
 
 ```bash
-pip install "edalens==0.6.2"
+pip install "edalens==0.6.4"
 edalens
 ```
 
