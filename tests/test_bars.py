@@ -159,11 +159,11 @@ def test_heatmap_crosses_x_with_the_color():
     assert trace["type"] == "heatmap" and len(array(trace["z"])) == 12
 
 
-def test_non_numeric_y_explains_itself():
+def test_two_categories_explain_themselves():
     app = bars_app(energy(), y="year")
     app.session_state["risk_it_all"] = True
     app.run()
-    assert any("numeric Y" in w.value for w in app.warning)
+    assert any("Color" in w.value for w in app.warning)
 
 
 def test_summary_percent_of_total_is_per_facet_panel():

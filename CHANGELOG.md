@@ -3,6 +3,16 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## Unreleased
+
+- Bars, boxes and violins are vertical or horizontal depending on what X and Y hold, as in seaborn:
+  a category in X and a number in Y draws them vertically, and the other way round horizontally,
+  with the first category at the top.
+  Both menus now offer None, categories and numbers.
+- None on one side: a category alone counts its rows, and a number alone draws one bar, box or
+  violin (or one per color), vertical from Y and horizontal from X. `eda.viz.bars` no longer needs `x`.
+- Clearer messages when X and Y cannot be drawn together.
+
 ## 0.6.3 (2026-12-27)
 
 - Fixed: in the overlapping ridges of a `value`, the row labels sat below their lines when the

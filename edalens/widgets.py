@@ -103,9 +103,13 @@ def control(option: tools.Option, frame=None, w=None):
         pairs = ([("None", None)] if not option.required else []) + [
             (str(c), c) for c in names
         ]
+        first = pairs[0][1] if pairs else None
+        if option.start and frame is not None:
+            kind = tools.Option(option.name, "column", columns=option.start)
+            first = next(iter(_column_choices(kind, frame)), first)
         return w.Dropdown(
             options=pairs,
-            value=pairs[0][1] if pairs else None,
+            value=first,
             description=option.name,
             style=style,
         )

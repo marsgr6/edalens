@@ -65,11 +65,11 @@ def about():
 
         | Plot Type | Purpose |
         |:---|:---|
-        | 📊 Bars | Bar plots or time-indexed bars. |
+        | 📊 Bars | Vertical or horizontal bars: counts or values per category or date. |
         | 📉 Histogram | Distribution of numerical variables. |
         | 🌈 Density 1 | Univariate density plots (layer/stacked). |
         | 🌐 Density 2 | 2D Density (Histograms or Contours). |
-        | 🎁 Boxes | Boxplots, Lineplots, Violin plots. |
+        | 🎁 Boxes | Vertical or horizontal boxplots and violin plots. |
         | 🏔️ Ridgeplots | Density ridges by categories or numeric. |
         | 📈 Regression | Scatter + Regression lines + Confidence bands. |
         | 🧩 Pairplots | Scatter matrix with KDE diagonals. |

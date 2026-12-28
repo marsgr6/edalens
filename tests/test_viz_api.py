@@ -150,7 +150,11 @@ def old_role_options(data, plot, risk, numeric_cols, categorical_cols):
 
 
 @pytest.mark.parametrize("risk", [False, True])
-@pytest.mark.parametrize("plot", list(viz.PLOTS))
+@pytest.mark.parametrize(
+    "plot",
+    # Bars and boxes take categories and numbers on both axes: see test_orientation.py.
+    [plot for plot in viz.PLOTS if plot not in ("bars", "boxes")],
+)
 def test_allowed_columns_match_the_old_page(plot, risk):
     data = frame()
     data["when"] = pd.to_datetime(data["date"])

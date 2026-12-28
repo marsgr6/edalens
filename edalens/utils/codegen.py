@@ -61,7 +61,9 @@ def dates_block(x: str, dayfirst: bool, group: Optional[str]) -> str:
 
 def bars(x: str, y: Optional[str], hue: Optional[str], facets: Sequence[Optional[str]], aggregation: str,
          scale: str, error: str, stacked: bool, category_orders: dict, title: str, value_label: str,
-         dates: Optional[str] = None) -> str:
+         dates: Optional[str] = None, horizontal: bool = False, single: bool = False) -> str:
+    """``x`` is the category and ``y`` the number; ``horizontal`` puts them on the other axes.
+    ``single``: ``x`` is a column with one value, added here."""
     panel = [f for f in facets if f]
     keys = list(dict.fromkeys(k for k in [x, hue, *panel] if k))
     value, spread = free_name("value", keys), free_name("error", keys)
@@ -82,15 +84,23 @@ def bars(x: str, y: Optional[str], hue: Optional[str], facets: Sequence[Optional
         within = list(dict.fromkeys(within))
         total = f"summary.groupby({within!r})[{value!r}].transform('sum')" if within else f"summary[{value!r}].sum()"
         summary += f"\nsummary[{value!r}] = 100 * summary[{value!r}] / {total}  # {scale}"
+    spread = spread if aggregation == "Mean" and error != "None" and y else None
     figure = px_call(
-        "bar", "summary", x=x, y=value, color=hue, facet_col=facets[0] if facets else None,
+        "bar", "summary", x=value if horizontal else x, y=x if horizontal else value,
+        orientation="h" if horizontal else None, color=hue, facet_col=facets[0] if facets else None,
         facet_row=facets[1] if len(facets) > 1 else None,
-        error_y=spread if aggregation == "Mean" and error != "None" and y else None,
+        error_x=spread if horizontal else None, error_y=None if horizontal else spread,
         barmode="relative" if stacked else "group", category_orders=category_orders,
         color_discrete_sequence=True, labels={value: value_label}, title=title,
     )
-    if not dates:
-        figure += "\nfig.update_xaxes(type='category')"
+    axis = "yaxes" if horizontal else "xaxes"
+    if single:
+        dates = f"df[{x!r}] = {y!r}  # One bar: every row in the same category."
+        figure += f"\nfig.update_{axis}(title='', showticklabels=False)"
+    elif not dates:
+        figure += f"\nfig.update_{axis}(type='category')"
+    if horizontal and (dates or single):
+        figure += "\nfig.update_yaxes(autorange='reversed')  # The first one at the top."
     return script(dates, summary, figure)
 
 
