@@ -1,1 +1,1 @@
-1082 tests passed with pytest on v0.6.4 (GitHub Actions, Python 3.10 to 3.13, 28 December 2026)
+1097 tests passed with pytest on v0.6.5 (GitHub Actions, Python 3.10 to 3.13, 29 December 2026)

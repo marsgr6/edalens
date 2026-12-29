@@ -1,6 +1,7 @@
 # Results
 
-EDALens 0.6.4 from PyPI, 28 December 2026, on an Apple M4 with 16 GB (versions in `environment.csv`).
+EDALens 0.6.5 from PyPI, 29 December 2026, on an Apple M4 with 16 GB (versions in `environment.csv`).
+The computer was about 11% slower that day than for 0.6.4: timed in turn, 0.6.5 took 3% less time than 0.6.4 on average.
 
 | File | What it has |
 |---|---|

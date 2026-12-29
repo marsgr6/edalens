@@ -1,6 +1,6 @@
 # Reproducibility
 
-Scripts, results and examples behind the article on EDALens. Everything here ran on version 0.6.4, installed from PyPI.
+Scripts, results and examples behind the article on EDALens. Everything here ran on version 0.6.5, installed from PyPI.
 
 ## Start here: the notebooks
 
