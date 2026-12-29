@@ -879,6 +879,7 @@ for _tool in (
             Option("stacked", "bool", False, when=lambda v: v.get("color") is not None),
             Option("labels", "bool", True, help="Values on the bars."),
             *_dates,
+            Option("top", "int", None, help="Only the categories with the largest bars."),
             *_common(),
         ),
     ),

@@ -155,6 +155,9 @@ eda.viz.bars(df, x="island", y="body_mass_g", agg="mean", color="species").figur
 # Flipper length per species and sex, as violins
 eda.viz.boxes(df, x="species", y="flipper_length_mm", color="sex", kind="violin").figure().show()
 
+# Only the 10 categories with the most rows
+eda.viz.bars(df, x="species", top=10).figure().show()
+
 # Horizontal: put the category in y, and the number (or nothing, to count) in x
 eda.viz.bars(df, y="species").figure().show()
 eda.viz.boxes(df, x="flipper_length_mm", y="species").figure().show()

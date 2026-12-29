@@ -935,6 +935,10 @@ def calendar(
     if kind == "daily":
         daily = s.raw[[col]].resample("D").agg(agg).reset_index()
         daily.columns = ["date", col]
+        # Years without any value have no row (the library's own test also drops negative ones).
+        recorded = s.raw.index[s.raw[col].notna()].year.unique()
+        if len(recorded):
+            daily = daily[daily["date"].dt.year.isin(recorded)].reset_index(drop=True)
         years = max(1, daily["date"].dt.year.nunique())
         fig = calheatmap(
             data=daily,
@@ -948,7 +952,7 @@ def calendar(
             week_start="monday",
             vertical=False,
             navigation=False,
-            skip_empty_years=True,
+            skip_empty_years=False,
             # One row per year: Plotly needs the gap below 1 / (rows - 1).
             total_height=CALENDAR_YEAR_PX * years,
             space_between_plots=min(0.08, 0.5 / max(1, years - 1)),

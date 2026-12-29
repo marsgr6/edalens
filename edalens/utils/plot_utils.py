@@ -922,6 +922,15 @@ def bar_summary(
     return summary
 
 
+def largest_bars(summary: pd.DataFrame, x: str, top: int, aggregation: str, keys: Sequence = ()) -> pd.DataFrame:
+    """The rows of ``bar_summary`` of the ``top`` categories of ``x`` with the largest bars: the
+    total over colors and panels for counts and sums, the largest one for the rest."""
+    value = free_name("value", [x, *keys])
+    how = "sum" if aggregation in ADDITIVE_AGGREGATIONS else "max"
+    kept = summary.groupby(x, observed=True)[value].agg(how).nlargest(top).index
+    return summary[summary[x].isin(kept)].reset_index(drop=True)
+
+
 # Bar labels: one size everywhere. Above grouped bars they stay horizontal while the
 # busiest panel row has at most this many bars, vertical beyond (no overlaps).
 BAR_LABEL_PX = 11
@@ -931,6 +940,8 @@ HORIZONTAL_LABEL_MAX_BARS = 24
 def _bar_labels(fig, summary, value, error, facet_col, facet_row, stacked, percent, horizontal=False) -> None:
     axis = "x" if horizontal else "y"
     template = f"%{{{axis}:.1f}}%" if percent else f"%{{{axis}:.4~g}}"
+    if not percent and 1e4 <= summary[value].abs().max() < 1e9:  # 49,990 rather than 4.999e+4.
+        template = f"%{{{axis}:,.1~f}}"
     if stacked:
         # Inside each segment, all the same size; segments too small for it stay blank.
         fig.update_traces(texttemplate=template, textposition="inside", insidetextanchor="middle", textangle=0)
