@@ -3,7 +3,7 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
-## Unreleased
+## 0.6.5 (2026-12-29)
 
 - The app opens quickly when the first column is an ID or a date. Bars start on the first column with
   up to 50 categories, an ID shows its 50 largest bars (change it in Plot Configuration, or use
