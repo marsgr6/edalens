@@ -84,6 +84,6 @@ programs (jamovi, JASP, iNZight) and Radiant's interface were not opened by hand
 - **JASP:** seasonal parts through Prophet and state space models (`jaspProphet`, `jaspTimeSeries`), counted as "in part" for decomposition.
 - **jamovi, JASP:** no code for data cleaning found in what was read. "Not found" is weaker than a documented absence.
 
-## Update of 28 December 2026
+## Update of 29 December 2026
 
-- **EDALens 0.6.1, 0.6.2 and 0.6.4:** the probe was run again on each (`results/edalens.json`); the EDALens column of Table 2 does not change. The other tools were not checked again.
+- **EDALens 0.6.1, 0.6.2, 0.6.4 and 0.6.5:** the probe was run again on each (`results/edalens.json`); the EDALens column of Table 2 does not change. The other tools were not checked again.

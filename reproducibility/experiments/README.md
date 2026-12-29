@@ -1,7 +1,7 @@
 # Experiments
 
 All results are in `../results/`; `../results/README.md` says what each file has. Python 3.12 with
-`edalens==0.6.4` from PyPI (exact versions in `../results/environment.csv`); R 4.6.2 with `MASS` and `forecast`.
+`edalens==0.6.5` from PyPI (exact versions in `../results/environment.csv`); R 4.6.2 with `MASS` and `forecast`.
 
 ```bash
 Rscript make_data.R DATA                                        # public datasets that ship with R
