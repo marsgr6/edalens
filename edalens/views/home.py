@@ -3,6 +3,7 @@ import pandas as pd
 import requests
 import io
 import re
+from streamlit.errors import StreamlitAPIException
 from edalens.utils import data_processing
 from edalens.utils.data_processing import (
     INDEX_SUFFIX,
@@ -298,6 +299,24 @@ def _github_entered():
     st.session_state[GITHUB_ENTER_KEY] = bool(st.session_state.get("github_link", "").strip())
 
 
+def csv_button(frame):
+    """Download ``frame``. Writing a large CSV takes seconds and this page runs again on every
+    click, so the file is written when the button is pressed, where Streamlit can do that."""
+    def written():
+        return frame.to_csv(index=frame.index.name is not None).encode("utf-8")
+
+    def button(data):
+        st.download_button("Download Processed Data as CSV", data, file_name="processed_dataset.csv", mime="text/csv")
+
+    if in_browser():
+        button(written())
+        return
+    try:
+        button(written)
+    except (RuntimeError, StreamlitAPIException):  # Older Streamlit versions take only the data.
+        button(written())
+
+
 def home():
     st.subheader("🏠 Data Upload & Selection")
 
@@ -535,11 +554,4 @@ def home():
 
         st.subheader("💾 Download Processed Data")
         if "filtered_df" in st.session_state:
-            processed = st.session_state["filtered_df"]
-            csv = processed.to_csv(index=processed.index.name is not None).encode('utf-8')
-            st.download_button(
-                label="Download Processed Data as CSV",
-                data=csv,
-                file_name="processed_dataset.csv",
-                mime="text/csv"
-            )
+            csv_button(st.session_state["filtered_df"])

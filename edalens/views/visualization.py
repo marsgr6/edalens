@@ -18,6 +18,13 @@ from edalens.utils.ui import plotly_chart, reset_buttons, show_notes, start_char
 warnings.filterwarnings('ignore')
 
 SAMPLE_ROWS = viz.SAMPLE_ROWS
+MANY_LEVELS = 50  # Categories a chart can show and still be read.
+MANY_OPTIONS = 200  # Values a Custom Order list can hold.
+MANY_DATES = 400  # Bars of dates before they start grouped by week, month...
+MANY_LABELS = 100  # Bars whose values can be read.
+MAX_BARS = 1_000
+# Plots with one bar or box per category of X.
+ONE_PER_LEVEL = ("bars", "boxes", "catplot")
 CI_STYLES = ("Points and error bars", "Line and band")
 SAMPLED_PLOTS = viz.SAMPLED_PLOTS
 FACET_PLOTS = viz.FACET_PLOTS
@@ -93,12 +100,27 @@ def visualization(plots=None):
             return
         PLOT_TYPES = available
 
+    def first_group(options):
+        """The first category with few enough values to read and draw; without one, the first
+        dates (they can be grouped), else the column with the fewest values."""
+        counts = {}
+        for column in options:
+            if column == "None":
+                continue
+            counts[column] = data[column].nunique()
+            if counts[column] <= MANY_LEVELS:
+                return column
+        dates = (c for c in counts if date_values(data[c]) is not None)
+        return next(dates, min(counts, key=counts.get, default=None))
+
     # --- SESSION STATE PERSISTENCE LOGIC ---
     if "viz_state" not in st.session_state:
+        first_x = first_group(categorical_cols) if categorical_cols else (numeric_cols[0] if numeric_cols else None)
+        st.session_state["viz_auto"] = {"x": first_x, "y": "None"}  # Not the user's choice.
         st.session_state.viz_state = {
             "plot_type": "bars",
-            # Bars open as a count plot of the first categorical column (Y = None).
-            "x": categorical_cols[0] if categorical_cols else (numeric_cols[0] if numeric_cols else None),
+            # Bars open as a count plot of the first column with few categories (Y = None).
+            "x": first_x,
             "y": "None",
             "color": "None",
             "facet_col": "None",
@@ -151,6 +173,8 @@ def visualization(plots=None):
             groups = [c for c in x_opts if c not in numeric_cols and c != "None"] or x_opts
             x_opts, y_opts = (numbers, groups) if across else (groups, numbers)
         x_fallback = "None" if new_plot == "heatmap" else next((c for c in x_opts if c != "None"), "None")
+        if new_plot in ONE_PER_LEVEL and not across:
+            x_fallback = first_group([c for c in x_opts if c not in numeric_cols]) or x_fallback
         state["x"] = pick(x_opts, [*memory["x"], *memory["y"]], x_fallback)
         if new_plot in ['histogram', 'density 1', 'bars']:
             # No Y (bars start as a count plot; pick a numeric Y to aggregate it).
@@ -223,7 +247,7 @@ def visualization(plots=None):
     def check_cardinality(var_name):
         if var_name and var_name != "None" and var_name in categorical_cols:
             n_unique = data[var_name].nunique()
-            if n_unique > 50:
+            if n_unique > MANY_LEVELS:
                 st.warning(f"⚠️ High cardinality in `{var_name}` ({n_unique} unique values). Rendering may be slow or cluttered.")
 
     # --- SIDEBAR CONTROLS (Plot Type & Risk) ---
@@ -275,6 +299,9 @@ def visualization(plots=None):
     # Bars start on a category in X and boxes on a number in Y, not on None.
     first_x, first_y = (next((c for c in opts if c != "None" or current_plot != plot), None)
                         for plot, opts in (("bars", x_opts), ("boxes", y_opts)))
+    if current_plot in ONE_PER_LEVEL and st.session_state.viz_state["x"] not in x_opts:
+        first_x = first_group([c for c in x_opts if c not in numeric_cols]) or first_x
+        st.session_state["viz_auto"] = {**st.session_state.get("viz_auto", {}), "x": first_x}  # Not the user's choice.
     s_x = st.session_state.viz_state["x"] if st.session_state.viz_state["x"] in x_opts else first_x
     s_y = st.session_state.viz_state["y"] if st.session_state.viz_state["y"] in y_opts else first_y
     s_color = st.session_state.viz_state["color"] if st.session_state.viz_state["color"] in cat_opts else "None"
@@ -402,7 +429,8 @@ def visualization(plots=None):
 
     def show(result, plotly_code=None, **kwargs):
         """The chart, its notes, and the code: the EDALens call, then plotly express when there is one."""
-        show_notes(result.notes, skip=("sampled",))
+        show_notes(result.notes, skip=("sampled",), wording={
+            "top": lambda text: text.replace(" (top=None for all).", ". Change it in Plot Configuration.")})
         code = {"EDALens": result.values["code"], "Plotly": plotly_code} if plotly_code else result.values["code"]
         plotly_chart(result.figure(), code=code, **kwargs)
 
@@ -412,6 +440,8 @@ def visualization(plots=None):
         for var, label in roles:
             if var and var != 'None' and var not in skip and var in frame.columns and var not in orders \
                     and is_text_like(frame[var]):
+                if frame[var].nunique() > MANY_OPTIONS and var not in data_orders:
+                    continue  # A list of thousands of values to drag freezes the browser.
                 order = order_select(label_format.format(label=label, var=var), var, frame[var])
                 if (order or keep_empty) and order != default_order(frame[var]):
                     orders[var] = order  # Only orders that differ from the tool's own default.
@@ -478,7 +508,7 @@ def visualization(plots=None):
                         scale = "Values"
                     error = st.selectbox("Error bars", BAR_ERRORS, index=0) if aggregation == "Mean" and tplot == "bars" else "None"
                     stacked = st.radio("Bar layout", ["Grouped", "Stacked"], horizontal=True) == "Stacked" if (hue and tplot == "bars") else False
-                    show_labels = st.checkbox("Show values on bars", value=True) if tplot == "bars" else True
+                    labels_slot = st.empty()
 
                     plot_data = data.copy()
                     if hue is not None and hue != var_x: plot_data[hue] = plot_data[hue].astype(str)
@@ -492,9 +522,20 @@ def visualization(plots=None):
                             dayfirst_x = False
                     date_group = None
                     if x_dates is not None:
-                        date_group = st.selectbox(f"Group dates in {var_x} by", list(DATE_GROUPS), index=0,
+                        groups = list(DATE_GROUPS)  # From the finest to the coarsest.
+                        fits = [g for g in groups if group_dates(x_dates, g).nunique() <= MANY_DATES]
+                        start = fits[0] if fits else groups[-1]
+                        date_group = st.selectbox(f"Group dates in {var_x} by", groups, index=groups.index(start),
                                                   help="Month on daily readings gives monthly totals (Sum) or averages (Mean).")
+                        if start != groups[0]:
+                            st.caption(f"{var_x} has {x_dates.nunique():,} dates, so they start grouped.")
                         plot_data[var_x] = group_dates(x_dates, date_group)
+                    levels = 0 if var_x is None else plot_data[var_x].nunique()
+                    top = None
+                    if x_dates is None and levels > MANY_LEVELS:
+                        top = st.number_input("Bars to show (the largest)", 1, min(levels, MAX_BARS), MANY_LEVELS)
+                    show_labels = labels_slot.checkbox("Show values on bars", value=levels <= MANY_LABELS or top is not None) \
+                        if tplot == "bars" else True
                     orders = custom_orders(plot_data, [(var_x, category_axis), (hue, 'Hue'), (facet_col, 'Col'),
                                                        (facet_row, 'Row')],
                                            skip=(var_x,) if x_dates is not None else ())
@@ -503,7 +544,7 @@ def visualization(plots=None):
                              agg=None if var_y is None else ids(viz.BAR_AGG_IDS, aggregation),
                              scale=ids(viz.BAR_SCALE_IDS, scale), error=ids(viz.BAR_ERROR_IDS, error), stacked=stacked,
                              labels=show_labels, date_group=ids(viz.DATE_GROUP_IDS, date_group) if date_group else None,
-                             dayfirst=dayfirst_x, orders=orders or None, strict=strict)
+                             dayfirst=dayfirst_x, top=top, orders=orders or None, strict=strict)
                 if result is None:
                     return
                 code = None
@@ -512,7 +553,7 @@ def visualization(plots=None):
                     code = codegen.bars(
                         values["category"], var_y, hue, (facet_col, facet_row), values["aggregation"], values["scale"],
                         values["error"], values["stacked"], values["category_orders"], result.title,
-                        values["value_label"], horizontal=horizontal, single=values["single"],
+                        values["value_label"], horizontal=horizontal, single=values["single"], top=top,
                         # The CSV holds dates as text, so the code always parses them.
                         dates=codegen.dates_block(var_x, dayfirst_x, date_group) if x_dates is not None else None)
                 show(result, code)

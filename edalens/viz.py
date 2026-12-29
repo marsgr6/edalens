@@ -69,6 +69,7 @@ from edalens.utils.plot_utils import (
     _fit_traces,
     fill_steps,
     group_dates,
+    largest_bars,
     has_weekend_dates,
     histogram_bars,
     histogram_weights,
@@ -113,6 +114,9 @@ __all__ = [
 ]
 
 SAMPLE_ROWS = 50_000
+WEBGL_ROWS = (
+    1_000  # From here on the points are drawn with WebGL, as Plotly Express does.
+)
 LINEPLOT_ROW_GAP_PX = 110
 GROUP_GAP = 0.3
 CI_STYLES = ("points", "band")  # The app's "Points and error bars", "Line and band".
@@ -580,6 +584,7 @@ def bars(
     labels=True,
     date_group=None,
     dayfirst=True,
+    top=None,
     orders=None,
     palette=None,
     strict=True,
@@ -594,6 +599,8 @@ def bars(
     "mean", "median", "min", "max" or "count". ``scale``: "values", "total", "within_x"
     or "within_color" (percentages, for sum and count; "within_x": within each category). ``error``: "none", "sd" or "ci95"
     (with mean). A date category is grouped by ``date_group``: "week", "month", "quarter", "year".
+    ``top``: only this many categories, those with the largest bars (their values, percentages
+    included, still come from all the rows).
     """
     params = dict(
         x=x,
@@ -609,6 +616,7 @@ def bars(
         labels=labels,
         date_group=date_group,
         dayfirst=dayfirst,
+        top=top,
         orders=orders,
         palette=palette,
         strict=strict,
@@ -663,10 +671,19 @@ def bars(
     if x_dates is not None:
         group = _choice("date_group", date_group or "as-is", DATE_GROUP_IDS)
         plot_data[var_x] = group_dates(x_dates, group)
+    if top is not None and top < 1:
+        raise EDALensError("top must be 1 or more (None for every bar).")
+    # The order of an ID with thousands of values is only needed for the bars that are kept.
+    order_later = top is not None and x_dates is None and var_x not in (orders or {})
     category_orders = _resolve_orders(
         plot_data,
         start,
-        [None if x_dates is not None else var_x, hue, facet_col, facet_row],
+        [
+            None if x_dates is not None or order_later else var_x,
+            hue if hue != var_x or not order_later else None,
+            facet_col,
+            facet_row,
+        ],
         orders,
     )
     _apply_orders(plot_data, category_orders)
@@ -677,6 +694,18 @@ def bars(
     )
     if summary.empty:
         raise EDALensError("No rows have values for the chosen X, color and facets.")
+    levels_all = summary[var_x].nunique()
+    if top is not None and levels_all > top:
+        summary = largest_bars(
+            summary, var_x, top, aggregation, (hue, facet_col, facet_row)
+        )
+        if var_x in category_orders:
+            kept = set(summary[var_x])
+            category_orders[var_x] = [c for c in category_orders[var_x] if c in kept]
+    if order_later:
+        late = _resolve_orders(summary, start, [var_x], orders)
+        _apply_orders(summary, late)
+        category_orders = {**late, **category_orders}
     if percent:
         scale_name = scale.replace("within X", "within Y") if horizontal else scale
         value_label = f"{scale_name} (%)"
@@ -744,6 +773,12 @@ def bars(
         fig.update_xaxes(title=hue, type="category")
         fig.update_yaxes(title=var_x, type="category")
     result = _result("bars", title, fig, params, _defaults(bars), summary)
+    if top is not None and levels_all > top:
+        result.note(
+            "info",
+            f"Showing the {top:,} largest of {levels_all:,} bars of {var_x} (top=None for all).",
+            "top",
+        )
     result.values.update(
         category_orders=category_orders,
         value_label=value_label,
@@ -2942,6 +2977,7 @@ def pairplot(
             list(given) if given is not None else list(data[hue_var].dropna().unique())
         )
     n_cols = len(numeric_cols_list)
+    points = go.Scattergl if len(data) > WEBGL_ROWS else go.Scatter
     fig = make_subplots(
         rows=n_cols,
         cols=n_cols,
@@ -2998,7 +3034,7 @@ def pairplot(
                     if subset.empty:
                         continue
                     fig.add_trace(
-                        go.Scatter(
+                        points(
                             x=subset[col_j],
                             y=subset[col_i],
                             mode="markers",

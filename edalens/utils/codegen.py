@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from edalens.utils.plot_utils import free_name
+from edalens.utils.plot_utils import ADDITIVE_AGGREGATIONS, free_name
 
 HEADER = '''import pandas as pd
 import plotly.express as px
@@ -61,7 +61,8 @@ def dates_block(x: str, dayfirst: bool, group: Optional[str]) -> str:
 
 def bars(x: str, y: Optional[str], hue: Optional[str], facets: Sequence[Optional[str]], aggregation: str,
          scale: str, error: str, stacked: bool, category_orders: dict, title: str, value_label: str,
-         dates: Optional[str] = None, horizontal: bool = False, single: bool = False) -> str:
+         dates: Optional[str] = None, horizontal: bool = False, single: bool = False,
+         top: Optional[int] = None) -> str:
     """``x`` is the category and ``y`` the number; ``horizontal`` puts them on the other axes.
     ``single``: ``x`` is a column with one value, added here."""
     panel = [f for f in facets if f]
@@ -84,6 +85,10 @@ def bars(x: str, y: Optional[str], hue: Optional[str], facets: Sequence[Optional
         within = list(dict.fromkeys(within))
         total = f"summary.groupby({within!r})[{value!r}].transform('sum')" if within else f"summary[{value!r}].sum()"
         summary += f"\nsummary[{value!r}] = 100 * summary[{value!r}] / {total}  # {scale}"
+    if top:
+        how = "sum" if aggregation in ADDITIVE_AGGREGATIONS else "max"
+        summary += (f"\nlargest = summary.groupby({x!r})[{value!r}].{how}().nlargest({top}).index"
+                    f"\nsummary = summary[summary[{x!r}].isin(largest)]  # Only the {top} largest bars.")
     spread = spread if aggregation == "Mean" and error != "None" and y else None
     figure = px_call(
         "bar", "summary", x=value if horizontal else x, y=x if horizontal else value,

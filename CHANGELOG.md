@@ -3,6 +3,19 @@
 Built from the version tags and the commit history. Dates are those of the tags. Until
 1.0, minor versions (0.x) may change the API.
 
+## Unreleased
+
+- The app opens quickly when the first column is an ID or a date. Bars start on the first column with
+  up to 50 categories, an ID shows its 50 largest bars (change it in Plot Configuration, or use
+  `eda.viz.bars(..., top=50)`), and more than 400 dates start grouped by week, month, quarter or year.
+- Pairplots of more than 1,000 rows are drawn with WebGL, as the scatter plots already were.
+- The Load data page writes the CSV to download only when its button is pressed, not on every click.
+- Fixed: the daily calendar left out years whose values add up to less than 1, such as negative
+  values, and stopped with an error when no year was left.
+- Bar labels write values from 10,000 in full (49,990 instead of 4.999e+4), and start hidden with
+  more than 100 bars.
+- Columns with more than 200 values no longer show a Custom Order list, which froze the browser.
+
 ## 0.6.4 (2026-12-28)
 
 - Bars, boxes and violins are vertical or horizontal depending on what X and Y hold, as in seaborn:
